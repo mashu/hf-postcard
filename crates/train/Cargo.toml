@@ -1,0 +1,21 @@
+[package]
+name = "postcard-train"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Trains the network that mends SSTV cards"
+
+[features]
+default = []
+cuda = ["burn/cuda"]
+wgpu = ["burn/wgpu"]
+
+[dependencies]
+postcard-core = { path = "../core" }
+burn = { version = "=0.22.1", default-features = false, features = ["std", "flex", "autodiff", "optim"] }
+burn-flex = { version = "=0.22.1", default-features = false, features = ["std", "simd"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+ab_glyph = "0.2"
+
+[lints]
+workspace = true

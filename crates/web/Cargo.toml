@@ -1,0 +1,15 @@
+[package]
+name = "postcard-web"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Postcard's receiver and transmitter as a WebAssembly module"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+postcard-core = { path = "../core" }
+
+[lints]
+workspace = true

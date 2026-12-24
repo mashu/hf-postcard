@@ -1,0 +1,18 @@
+[workspace]
+resolver = "3"
+members = ["crates/core", "crates/web", "crates/local", "crates/train"]
+default-members = ["crates/core", "crates/local"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/mashu/hf-postcard"
+
+[workspace.lints.rust]
+unused_must_use = "deny"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1

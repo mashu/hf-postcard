@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HF Postcard: SSTV in your browser</title>
+<meta name="description" content="Receives and sends slow-scan television with a radio. It knows the mode from its code, straightens and tunes each picture by itself, and keeps what it receives. No audio leaves the browser.">
+<meta name="color-scheme" content="dark light">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x2='1' y2='1'%3E%3Cstop stop-color='%23ff8a3d'/%3E%3Cstop offset='1' stop-color='%23ff4d8d'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='9' fill='%23141826'/%3E%3Crect x='5' y='8' width='22' height='16' rx='3' fill='url(%23g)'/%3E%3Cpath d='M9 13h10M9 17h7' stroke='%23141826' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="bar">
+  <svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><defs><linearGradient id="g" x2="1" y2="1"><stop stop-color="#ff8a3d"/><stop offset="1" stop-color="#ff4d8d"/></linearGradient></defs><rect width="32" height="32" rx="9" fill="#141826"/><rect x="5" y="8" width="22" height="16" rx="3" fill="url(#g)"/><path d="M9 13h10M9 17h7" stroke="#141826" stroke-width="2" stroke-linecap="round"/><circle cx="22.500" cy="13" r="1.600" fill="#141826"/></svg>
+  <h1>HF Postcard</h1><span class="tag">SSTV</span><span class="grow"></span>
+  <a class="source-link" href="https://github.com/mashu/hf-postcard">Source</a>
+  <span class="state" id="state" data-is="off" role="status"><i></i><span>Not listening</span></span>
+</header>
+
+<main>
+  <section class="dial panel" aria-label="Radio frequency">
+    <div class="tuned"><span id="dialsay">Set the radio to</span><strong><span id="mhz">14.230.0</span> <small id="dialside">MHz USB</small></strong></div>
+    <div class="spots" id="dialspots" role="group" aria-label="SSTV frequencies in the IARU Region 1 band plan"></div>
+    <button id="cat" title="Let the page tune the radio over its CAT port">Connect radio</button>
+  </section>
+
+  <section class="set" aria-label="Receiver">
+    <canvas id="aura" width="8" height="6" aria-hidden="true"></canvas>
+    <div class="stage">
+      <div class="view">
+        <div class="frame" id="frame" hidden><canvas id="card" width="320" height="256" role="img" aria-label="The card being received"></canvas><div id="beam" hidden></div></div>
+        <div class="look1" id="look1" hidden><label class="chip fine" title="Strengthens fine detail in the mended and cleaned pictures">Sharpness<input type="range" id="fine" min="0" max="100" value="45"></label><button class="chip swap" id="swap">Cleaned</button></div>
+        <div class="corner" id="corner" hidden><span class="chip" id="chip"></span></div>
+        <div class="idle" id="idle">
+          <svg viewBox="0 0 200 130" fill="none" aria-hidden="true">
+            <rect x="24" y="14" width="152" height="102" rx="9" fill="#141826" stroke="#3a4260" stroke-width="1.500" transform="rotate(-5 100 65)"/>
+            <rect x="24" y="14" width="152" height="102" rx="9" fill="#1b2032" stroke="#4d567a" stroke-width="1.500"/>
+            <path d="M32 100 64 66l22 22 26-32 56 52H32z" fill="url(#g)" opacity=".85"/><circle cx="142" cy="42" r="10" fill="#ffb65c"/>
+            <g class="sweep"><path d="M24 20h152" stroke="#ffd2ae" stroke-width="2"/></g>
+          </svg>
+          <h2 id="idlehead">Pictures from the air</h2>
+          <p id="idletext">Set the radio to the frequency above, choose its sound input and press Listen. A card draws itself here, line by line.</p>
+        </div>
+      </div>
+      <div class="dock" id="dock">
+        <div id="done"></div>
+        <div class="radio source">
+          <button class="primary" id="listen"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>Listen</button>
+          <button id="pick" aria-haspopup="dialog"><span id="picked">Choose the radio…</span><svg viewBox="0 0 12 8" fill="none" stroke="currentColor" stroke-width="1.800" stroke-linecap="round" aria-hidden="true"><path d="m2 2 4 4 4-4"/></svg></button>
+        </div>
+        <button class="source" id="tab" title="Hear another browser tab, such as a WebSDR">Browser tab</button>
+        <button class="source" id="sdr" title="Connect straight to a KiwiSDR receiver">KiwiSDR</button>
+        <button class="source" id="open" title="Decode a recording: WAV, MP3, OGG and others. You can also drop one on the page.">Recording</button>
+        <span class="grow source"></span>
+        <button class="source" id="demo" title="Receives a simulated card, with noise, fading and mistuning, eight times faster than on the air">Demo</button>
+        <button class="stop running-only" id="stop">Stop</button>
+        <span id="now" class="running-only grow"></span>
+        <button class="running-only" id="mute" hidden aria-pressed="false">Mute</button>
+      </div>
+    </div>
+
+    <div class="side">
+      <div class="panel about">
+        <div class="mode" id="mode">No card yet</div>
+        <div class="sub" id="sub">The mode is recognised by itself</div>
+        <dl>
+          <div><dt title="Signal to noise in a voice channel, measured on the sync pulses. Above about 10 dB a picture is clean; below 3 dB it is rough.">Signal</dt><dd id="snr">–</dd></div>
+          <div><dt title="How far the receiver is from the sender's frequency. It is corrected in the picture; turn the dial by this much if you want to be spot on.">Off tune</dt><dd id="off">–</dd></div>
+          <div><dt title="The difference between the sender's clock and this sound card's, in parts per million. Left alone it slants the picture; it is taken out as lines arrive.">Slant removed</dt><dd id="ppm">–</dd></div>
+          <div><dt>Time left</dt><dd id="left">–</dd></div>
+        </dl>
+        <div class="choice">
+          <select id="modes" aria-label="Mode"><option value="">Mode: automatic</option></select>
+          <button id="force" disabled title="Start a picture now, without waiting for its code or for a clear rhythm">Start now</button>
+        </div>
+      </div>
+      <div class="panel fall">
+        <div class="pic"><canvas id="falls" width="128" height="160" role="img" aria-label="Waterfall from 1000 to 2500 hertz"></canvas>
+          <span class="at" id="l12" style="--c:#6fd3ff"></span><span class="at" id="l15" style="--c:#b9bfd0"></span><span class="at" id="l23" style="--c:#fff"></span></div>
+        <div class="axis" id="axis" title="Audio frequency in hertz"></div>
+        <div class="legend">
+          <span title="1200 Hz: the pulse at the start of each line. The dashed lines move to where the sender really is once a card is being received."><i style="--c:#6fd3ff"></i>Sync</span>
+          <span title="1500 Hz is black"><i style="--c:#b9bfd0"></i>Black</span>
+          <span title="2300 Hz is white. The picture lies between black and white."><i style="--c:#fff"></i>White</span>
+          <span title="Colour is strength above the noise, from weak to strong. The newest sound is at the top."><i class="heat"></i>Weak to strong</span>
+        </div>
+      </div>
+    </div>
+    <p id="says" role="status"></p>
+  </section>
+
+  <section class="panel desk" aria-labelledby="deskhead">
+    <div class="head"><h2 id="deskhead">Send a card</h2><p>A standard SSTV picture that any station can receive</p></div>
+    <div class="deskgrid">
+      <div class="paper"><canvas id="paper" width="320" height="256" role="img" aria-label="The card you are about to send"></canvas><div class="going" id="going" hidden><i></i></div></div>
+      <div class="write">
+        <div class="row"><button id="picpick">Choose picture</button><button id="picgot" title="Use the newest received card as the background">Last card received</button><button id="picown">Sunset</button></div>
+        <div class="row three"><label class="field">Your callsign<input class="input" id="mycall" autocomplete="off" spellcheck="false" maxlength="12" placeholder="SO5KM"></label><label class="field">Their callsign<input class="input" id="hiscall" autocomplete="off" spellcheck="false" maxlength="12"></label><label class="field">Report<input class="input" id="rsv" value="595" maxlength="4" title="RSV: readability 1 to 5, strength 1 to 9, picture 1 to 5"></label></div>
+        <div class="row" role="group" aria-label="Kind of card"><button id="isCQ">CQ</button><button id="isReply">Reply</button><button id="is73">73</button></div>
+        <div class="row two2"><label class="field">Top line<input class="input" id="toptext" maxlength="28"></label><label class="field">Bottom line<input class="input" id="bottomtext" maxlength="28"></label></div>
+        <div class="row three"><label class="field">Mode<select id="sendmode"></select></label><label class="field">Lettering<select id="ink"><option value="#ffffff">White</option><option value="#ffd84d">Yellow</option><option value="#ff5a4d">Red</option><option value="#63d8ff">Blue</option></select></label><label class="field" title="The sound level sent to the radio. Raise it only until the radio's ALC just begins to move.">Level<input id="level" type="range" min="5" max="100" value="40"></label></div>
+        <details class="rig" id="rig"><summary>Radio connection for sending</summary><div class="row two2"><label class="field">Port that keys the radio<select id="pttport"></select></label><label class="field">Sound output to the radio<select id="txout"></select></label></div>
+          <p class="hint">On the FTX-1: RADIO SETTING, MODE SSB, set RPTT SELECT to RTS and MOD SOURCE to USB or AUTO. The key port is the Standard one.</p></details>
+        <div class="row sendrow"><button class="primary" id="send"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 3 3 10l7 3 3 7z"/></svg><span id="sendsay">Send on the air</span></button><button id="wav" title="Save the card as sound, to play or check anywhere">Save WAV</button></div>
+        <p id="sendwhy" role="status"></p>
+      </div>
+    </div>
+  </section>
+  <input type="file" id="picfile" accept="image/*" hidden>
+
+  <section aria-labelledby="got">
+    <div class="head"><h2 id="got">Received cards</h2><p id="count"></p><span class="grow"></span><button id="pickcards" hidden>Select</button><span class="tools" id="picktools" hidden><button id="pickall">Select all</button><button id="pickdrop" class="stop">Delete</button><button id="pickno">Cancel</button></span></div>
+    <div id="album"></div>
+    <div class="none" id="none">Cards you receive are kept here, in this browser only.</div>
+  </section>
+</main>
+
+<div class="undo" id="undo" role="status" hidden><span id="undosay"></span><button id="undoit">Undo</button></div>
+
+<dialog id="big" aria-label="Received card"><canvas id="bigimg" role="img" aria-label="Received card"></canvas>
+  <div class="foot"><div><b id="bigmode"></b><br><span id="bigtext"></span></div><label class="bigfine">Sharpness<input type="range" id="bigfine" min="0" max="100"></label><button id="bigswap">Cleaned</button><button id="drop" class="stop">Delete</button><button id="save" class="primary">Save PNG</button><button id="shut">Close</button></div></dialog>
+
+<dialog id="catbox" aria-labelledby="cathead"><div class="sheet">
+  <h3 id="cathead">Connect the radio's CAT port</h3>
+  <p class="hint">For Yaesu radios such as the FTX-1, FT-710, FT-991A and FTDX10, and for radios that speak Kenwood's commands, such as the QMX and Elecraft. The page reads and sets the frequency and sideband, and never sends a transmit command.</p>
+  <p class="hint">Yaesu radios show two ports. Choose the <b>Enhanced</b> one, usually <b>ttyUSB0</b>. The other one can key the transmitter. Opening any port can briefly raise the lines a radio may use for keying, so watch the radio the first time, with its PC KEYING setting off.</p>
+  <label class="field">Speed<select id="baud"><option>4800</option><option>9600</option><option>19200</option><option selected>38400</option><option>115200</option></select></label>
+  <p class="hint problem" id="catsays" role="alert"></p>
+  <div class="end"><button id="catno">Cancel</button><button class="primary" id="catgo">Choose port</button></div>
+</div></dialog>
+<dialog id="kiwi" aria-labelledby="kiwihead"><form id="kiwiform" novalidate>
+  <div><h3 id="kiwihead">Listen through a KiwiSDR</h3><p>Paste the address from a receiver's tab, then pick where to listen.</p></div>
+  <label class="field">Receiver address<input class="input" id="kiwiat" placeholder="kiwi.example.org:8073" autocomplete="off" spellcheck="false"></label>
+  <div class="spots" id="spots" role="group" aria-label="Image frequencies in the IARU Region 1 band plan"></div>
+  <div class="two"><label class="field">Frequency, kHz<input class="input" id="khz" type="number" step="0.1" min="100" max="30000" value="14230"></label>
+    <label class="field">Sideband<select id="side"><option value="usb">USB</option><option value="lsb">LSB</option></select></label></div>
+  <p class="hint">These are the image centres of activity in the IARU Region 1 band plan. 14230 kHz is by far the busiest.</p>
+  <p class="hint problem" id="kiwisays" role="alert"></p>
+  <div class="end"><button type="button" id="kiwino">Cancel</button><button class="primary">Connect</button></div>
+</form></dialog>
+<dialog id="inputs" aria-labelledby="inhead"><div class="sheet">
+  <h3 id="inhead">Which input is the radio on?</h3>
+  <p id="askline" role="status"></p>
+  <div id="choices" role="radiogroup" aria-labelledby="inhead"></div>
+  <p class="hint">A radio on USB is usually called “USB Audio Device”, “USB Audio CODEC” or “C-Media”, not by its own name.</p>
+  <div id="usehelper" class="helper"><p>Radio not listed, or no sound? The free program <b>hf-postcard</b> reads the radio's sound card for this page, and is needed for sending. <a href="https://github.com/mashu/hf-postcard#radio" target="_blank" rel="noopener">How to get it</a></p><button>Use hf-postcard</button></div>
+  <p id="facts"></p>
+  <div class="end"><button id="look">Look again</button><button id="inshut">Close</button><button class="primary" id="golisten">Listen</button></div>
+</div></dialog>
+<input type="file" id="file" accept="audio/*,video/*,.wav,.flac,.ogg,.mp3" hidden>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>

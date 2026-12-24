@@ -1,0 +1,20 @@
+# A tag such as v0.1.0 makes a release with the program for Linux.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Linked statically, so that it runs on any Linux.
+      - run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown --target x86_64-unknown-linux-musl && rustup default stable
+      - run: ./build.sh --site
+      - run: cargo build --release --locked -p hf-postcard --target x86_64-unknown-linux-musl
+      - run: tar -C target/x86_64-unknown-linux-musl/release -czf hf-postcard-linux-x86_64.tar.gz hf-postcard
+      - run: gh release create "$GITHUB_REF_NAME" --generate-notes hf-postcard-linux-x86_64.tar.gz
+        env:
+          GH_TOKEN: ${{ github.token }}
