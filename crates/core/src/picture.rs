@@ -3,6 +3,7 @@
 use crate::baseband::{Baseband, CENTRE, FS, ms, near};
 use crate::modes::{Kind, Mode};
 use std::f64::consts::TAU;
+use std::ops::Range;
 
 /// Brightnesses told apart: tones from 1475 to 2325 Hz, 25 Hz apart.
 pub const TONES: usize = 35;
@@ -77,6 +78,73 @@ impl Tones {
     }
 }
 
+/// Places looked at about an edge of a sync pulse, a sample apart.
+const PLACES: usize = 33;
+type Places = [f64; PLACES];
+
+/// What stands between two places.
+fn read(row: &Places, x: f64) -> f64 {
+    let (i, g) = (x.floor() as usize, x - x.floor());
+    row[i] * (1.0 - g) + row[(i + 1).min(PLACES - 1)] * g
+}
+/// Adds a row that lies `off` places late, less than one either way.
+fn add(sum: &mut Places, row: &Places, off: f64, part: f64) {
+    for (j, sum) in sum.iter_mut().enumerate().take(PLACES - 1).skip(1) {
+        *sum += part * read(row, j as f64 + off);
+    }
+}
+
+/// How far from the middle place a pulse starts: where a little earlier and a
+/// little later are equally strong. The top itself is too flat to tell, and at
+/// any one distance the tone beside the pulse has a say; over many it cancels.
+fn balance(sum: &Places) -> Option<f64> {
+    let rises = |s: f64| { let x = (PLACES / 2) as f64 + s; (1..=12).map(f64::from).map(|d| read(sum, x + d) - read(sum, x - d)).sum::<f64>() > 0.0 };
+    let (mut low, mut high) = (-4.0, 4.0);
+    if !rises(low) || rises(high) {
+        return None;
+    }
+    for _ in 0..12 {
+        let s = 0.5 * (low + high);
+        if rises(s) { low = s } else { high = s }
+    }
+    Some(0.5 * (low + high))
+}
+
+/// Where `balance` puts a perfect pulse that starts at nought. Not at nought: a
+/// window is whole samples long, and the two sides of a pulse need not be alike.
+fn lean(mode: &Mode) -> f64 {
+    let (window, half) = (near(ms(mode.sync_len)) as usize, (PLACES / 2) as i64);
+    let mut sum = [0f64; PLACES];
+    // Every brightness that may stand beside it, and starts between two samples.
+    for (level, part) in (0..5).flat_map(|l| (0..4).map(move |p| (f64::from(l), f64::from(p) / 4.0))) {
+        // Hz above the sync tone, by the time since the pulse began.
+        let tone = |t: f64| {
+            let at = (mode.sync_at + t).rem_euclid(mode.period);
+            if (0.0..mode.sync_len).contains(&t) { 0.0 }
+            else if mode.scans.iter().any(|s| (s.at..s.at + s.len).contains(&at)) { 300.0 + 200.0 * level }
+            else { 300.0 }
+        };
+        let mut phase = 0f64;
+        let wave: Vec<(f64, f64)> = (-half..=half + window as i64).map(|i| {
+            phase += TAU * tone((i as f64 + part - 0.5) * 1000.0 / FS) / FS; // on the way here from the last
+            phase.sin_cos()
+        }).collect();
+        let row: Places = std::array::from_fn(|j| {
+            let (x, y) = wave[j..j + window].iter().fold((0.0, 0.0), |(x, y), (a, b)| (x + a, y + b));
+            x * x + y * y
+        });
+        add(&mut sum, &row, -part, 1.0);
+    }
+    balance(&sum).unwrap_or(0.0)
+}
+
+/// Whether a colour runs right up to the sync, with a steady tone after it.
+fn abuts(mode: &Mode) -> bool {
+    let before = if mode.sync_at > 0.0 { mode.sync_at } else { mode.period };
+    let after = mode.sync_at + mode.sync_len;
+    mode.scans.iter().any(|s| (s.at + s.len - before).abs() < 0.1) && !mode.scans.iter().any(|s| (after..after + 1.4).contains(&s.at))
+}
+
 #[derive(Clone)]
 struct DrawnWith {
     t0: f64,
@@ -106,6 +174,9 @@ pub struct Picture {
     /// The sync tone's share of the power at each line.
     pub shares: Vec<f64>,
     pub flip: f64,
+    /// How late a pulse seems to start, in samples.
+    lean: f64,
+    abuts: bool,
     y: Vec<u8>,
     u: Vec<u8>,
     v: Vec<u8>,
@@ -124,7 +195,7 @@ impl Picture {
         let cells = mode.width * mode.height;
         Self {
             mode, start, offset, joined, held: false, known: 0, t0: start, slope: 0.0, jumps: Vec::new(), line: 0, drawn_with: None,
-            shares: Vec::new(), flip: 0.0, y: vec![0; cells], u: vec![128; cells], v: vec![128; cells],
+            shares: Vec::new(), flip: 0.0, lean: lean(mode), abuts: abuts(mode), y: vec![0; cells], u: vec![128; cells], v: vec![128; cells],
             out: [0, 0, 0, 255].repeat(cells), tones: Tones::new(offset),
         }
     }
@@ -249,9 +320,76 @@ impl Picture {
         }
         self.t0 = near(self.start) as f64 + top.1 * step as f64;
         self.slope = top.2 * step as f64 / (n - 1) as f64;
+        self.polish(band, n, window);
         if self.joined {
             self.tune(band, n, window);
         }
+    }
+
+    /// `fit` lands on places a sample or two apart, which is up to a dot or more.
+    /// This finds the lines to a small part of a sample.
+    fn polish(&mut self, band: &Baseband, n: usize, window: usize) {
+        // Twice: the second time what is looked at lies where it should.
+        for _ in 0..2 {
+            let late = |lines: Range<usize>| self.late_by_end(band, lines.clone()).or_else(|| self.late_by_middle(band, lines, window));
+            let (late, tilt) = if n < 32 {
+                (late(0..n), 0.0)
+            } else {
+                let (Some(a), Some(b)) = (late(0..n / 2), late(n / 2..n)) else { return };
+                let tilt = (b - a) / (n as f64 / 2.0);
+                (Some(a - tilt * (n as f64 / 4.0 - 0.5)), tilt)
+            };
+            let Some(late) = late else { return };
+            self.t0 += late;
+            self.slope += tilt;
+        }
+    }
+
+    /// How many samples late these lines are, by their sync pulses as a whole.
+    fn late_by_middle(&self, band: &Baseband, lines: Range<usize>, window: usize) -> Option<f64> {
+        let (mut sum, mut row) = ([0f64; PLACES], [0f32; PLACES]);
+        for k in lines {
+            let at = self.sync_at(k);
+            band.around(at, PLACES / 2, 1, window, 1200.0 + self.offset, &mut row);
+            add(&mut sum, &row.map(f64::from), at - near(at) as f64, 1.0);
+        }
+        balance(&sum).map(|s| s - self.lean)
+    }
+
+    /// The same by the end of the pulse, where 1200 Hz becomes 1500. For modes
+    /// in which a colour runs right up to the sync: where the pulse seems to
+    /// begin depends on the picture then, but its end is always the same.
+    fn late_by_end(&self, band: &Baseband, lines: Range<usize>) -> Option<f64> {
+        if !self.abuts {
+            return None;
+        }
+        const HALF: usize = PLACES / 2;
+        let (sin, cos) = (-TAU * (1350.0 + self.offset - CENTRE) / FS).sin_cos();
+        let mut sum = [0f64; PLACES];
+        for k in lines {
+            let at = self.sync_at(k) + ms(self.mode.sync_len);
+            let from = near(at) - HALF as i64;
+            if !band.holds(from - 1, PLACES + 1) {
+                continue;
+            }
+            // The turn from each sample to the next: one way at 1200 Hz, the other at 1500.
+            let row: Places = std::array::from_fn(|j| {
+                let ((a, b), (c, d)) = (band.get(from + j as i64), band.get(from + j as i64 - 1));
+                let [a, b, c, d] = [a, b, c, d].map(f64::from);
+                (a * c + b * d) * sin + (b * c - a * d) * cos
+            });
+            let loud = band.power(from, from + PLACES as i64, 1) + 1e-20;
+            add(&mut sum, &row, at - near(at) as f64, 1.0 / loud);
+        }
+        let mean = |r: Range<usize>| { let n = r.len() as f64; sum[r].iter().sum::<f64>() / n };
+        let (before, after) = (mean(HALF - 14..HALF - 4), mean(HALF + 4..HALF + 8));
+        let level = 0.5 * (before + after);
+        if after <= before {
+            return None;
+        }
+        let i = (HALF - 4..HALF + 5).find(|&i| sum[i] <= level && sum[i + 1] > level)?;
+        // A turn lies half-way between its two samples.
+        Some(i as f64 + (level - sum[i]) / (sum[i + 1] - sum[i]) - HALF as f64 - 0.5)
     }
 
     /// Off tune by how much, from the sync tone itself: 1200 Hz is where it

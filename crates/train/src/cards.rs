@@ -179,13 +179,15 @@ fn band(x: &[f64], low: f64, high: f64) -> Vec<f32> {
 }
 
 /// The audio of a picture after an HF path: two ways through the ionosphere
-/// that fade, noise, static crashes, now and then a carrier.
+/// that fade, noise, static crashes, now and then a carrier. One in five is
+/// strong and steady: the network must also learn to leave a good card good.
 fn path(mode: &Mode, rgba: &[u8], r: &mut Rng) -> Vec<f32> {
     let air = Air { rate: RATE, offset: r.between(-60.0, 60.0), ppm: r.between(-80.0, 80.0), phase: 0.0 };
     let (a, b) = (transmit(mode, rgba, air), transmit(mode, rgba, Air { phase: PI / 2.0, ..air }));
     let (lead, len) = (7000, a.len());
     let mut y = vec![0f64; len + 2 * lead];
-    let calm = r.unit() < 0.2;
+    let strong = r.unit() < 0.2;
+    let calm = strong || r.unit() < 0.2;
     let spread = r.between(0.05f64.ln(), 0.9f64.ln()).exp();
     let (one, two) = (gain(len, spread, r), gain(len, spread, r));
     let steady = r.between(0.3, 1.3);
@@ -199,7 +201,8 @@ fn path(mode: &Mode, rgba: &[u8], r: &mut Rng) -> Vec<f32> {
     }
     let power = y.iter().map(|v| v * v).sum::<f64>() / len as f64;
     // Signal to noise as reports give it, in 2.5 kHz.
-    let noise = (power * 10f64.powf(-r.between(3.0, 21.0) / 10.0) * (RATE / 2.0) / 2500.0).sqrt();
+    let db = if strong { r.between(21.0, 45.0) } else { r.between(3.0, 21.0) };
+    let noise = (power * 10f64.powf(-db / 10.0) * (RATE / 2.0) / 2500.0).sqrt();
     y.iter_mut().for_each(|v| *v += noise * r.normal());
     if r.unit() < 0.5 {
         let crashes = r.between(0.05, 1.2) * y.len() as f64 / RATE;

@@ -67,6 +67,43 @@ fn every_mode_arrives_off_tune_and_with_a_wrong_clock() {
     }
 }
 
+/// How many dots to the right of where it was sent a picture lies.
+fn aside(got: &[u8], sent: &[u8], w: usize) -> f64 {
+    let (mut a, mut b) = (0.0, 0.0);
+    for (got, sent) in got.chunks_exact(4 * w).zip(sent.chunks_exact(4 * w)) {
+        for i in 4 * 8..4 * (w - 8) {
+            let rise = (f64::from(sent[i + 4]) - f64::from(sent[i - 4])) / 2.0;
+            a -= rise * (f64::from(got[i]) - f64::from(sent[i]));
+            b += rise * rise;
+        }
+    }
+    a / b
+}
+
+/// Whatever stands beside the sync: in some modes a colour runs right up to it.
+#[test]
+fn pictures_lie_where_they_were_sent() {
+    std::thread::scope(|scope| {
+        for id in ["M1", "M2", "S1", "S2", "R36", "PD50", "SC120"] {
+            scope.spawn(move || {
+                let mode = mode(id);
+                for edge in [20.0, 235.0] {
+                    let sent: Vec<u8> = (0..mode.width * mode.height).flat_map(|i| {
+                        let (x, y) = ((i % mode.width) as f64, (i / mode.width) as f64);
+                        let wave = |long: f64, turn: f64| 128.0 + 70.0 * ((x + 0.3 * y) / long + turn).sin();
+                        let g = ((x - mode.width as f64 + 24.0) / 12.0).clamp(0.0, 1.0);
+                        [wave(5.0, 0.0), wave(4.0, 1.0), wave(6.0, 2.0)].map(|v| (v * (1.0 - g) + edge * g) as u8).into_iter().chain([255])
+                    }).collect();
+                    let cards = receive(&on_air(&transmit(mode, &sent, Air { rate: RATE, offset: 30.0, ppm: 40.0, phase: 0.0 }), 25.0));
+                    let off = aside(&cards[0].received, &sent, mode.width);
+                    println!("{id:6} beside {edge:3}: {off:+.2} dots");
+                    assert!(off.abs() < 0.15, "{id} lies {off:+.2} dots aside");
+                }
+            });
+        }
+    });
+}
+
 #[test]
 fn a_card_is_joined_part_way() {
     for id in ["S1", "M2", "R36", "PD120"] {
