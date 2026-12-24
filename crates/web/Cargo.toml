@@ -3,6 +3,7 @@ name = "postcard-web"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "Postcard's receiver and transmitter as a WebAssembly module"
 
 [lib]

@@ -3,6 +3,7 @@ name = "hf-postcard"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "Postcard on this computer: serves the page and gives it the radio's sound and PTT"
 
 [dependencies]

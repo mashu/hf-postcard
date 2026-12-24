@@ -3,11 +3,12 @@ name = "postcard-train"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "Trains the network that mends SSTV cards"
 
 [features]
 default = []
-cuda = ["burn/cuda"]
+cuda = ["burn/cuda", "dep:llvm-sys"]
 wgpu = ["burn/wgpu"]
 
 [dependencies]
@@ -16,6 +17,9 @@ burn = { version = "=0.22.1", default-features = false, features = ["std", "flex
 burn-flex = { version = "=0.22.1", default-features = false, features = ["std", "simd"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 ab_glyph = "0.2"
+# Not used here, only held back: 231.0.6 hides the LLVM_Initialize* functions that
+# pliron-llvm (from burn/cuda) needs, and the CUDA build fails with E0432.
+llvm-sys = { version = "=231.0.5", optional = true, features = ["no-llvm-linking", "disable-alltargets-init"] }
 
 [lints]
 workspace = true
