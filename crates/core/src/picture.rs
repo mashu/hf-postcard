@@ -329,26 +329,61 @@ impl Picture {
     /// `fit` lands on places a sample or two apart, which is up to a dot or more.
     /// This finds the lines to a small part of a sample.
     fn polish(&mut self, band: &Baseband, n: usize, window: usize) {
-        // Twice: the second time what is looked at lies where it should.
-        for _ in 0..2 {
-            let late = |lines: Range<usize>| self.late_by_end(band, lines.clone()).or_else(|| self.late_by_middle(band, lines, window));
-            let (late, tilt) = if n < 32 {
-                (late(0..n), 0.0)
-            } else {
-                let (Some(a), Some(b)) = (late(0..n / 2), late(n / 2..n)) else { return };
-                let tilt = (b - a) / (n as f64 / 2.0);
-                (Some(a - tilt * (n as f64 / 4.0 - 0.5)), tilt)
-            };
-            let Some(late) = late else { return };
+        if n >= 32 {
+            let (late, tilt) = self.straighten(band, n, window);
             self.t0 += late;
             self.slope += tilt;
         }
+        // Twice: the second time what is looked at lies where it should.
+        for _ in 0..2 {
+            let Some(late) = self.late_by_end(band, n).or_else(|| self.late_by_middle(band, n, window)) else { return };
+            self.t0 += late;
+        }
     }
 
-    /// How many samples late these lines are, by their sync pulses as a whole.
-    fn late_by_middle(&self, band: &Baseband, lines: Range<usize>, window: usize) -> Option<f64> {
+    /// How late the first line is, and how much later each is than the last: the
+    /// line on which the pulses balance best, all of them at once. Where a path
+    /// fades or echoes a few lines are far off; they must not tilt the picture,
+    /// so clear pulses count for more and none can pull harder than another.
+    fn straighten(&self, band: &Baseband, n: usize, window: usize) -> (f64, f64) {
+        const FAR: usize = 8; // looked for, in samples either way
+        const WIDE: usize = 12; // and what is weighed about each place
+        const MIDDLE: usize = FAR + 2;
+        let mut row = [0f32; 2 * (MIDDLE + WIDE) + 1];
+        let rows: Vec<([f64; 2 * MIDDLE + 1], f64)> = (0..n).map(|k| {
+            let at = self.sync_at(k);
+            row.fill(0.0);
+            band.around(at, MIDDLE + WIDE, 1, window, 1200.0 + self.offset, &mut row);
+            // Highest where both sides weigh the same, which is `balance` again.
+            let weighed = |j: usize| row[j..=j + 2 * WIDE].iter().enumerate().map(|(d, &v)| (WIDE + 1 - d.abs_diff(WIDE)) as f64 * f64::from(v)).sum::<f64>();
+            (std::array::from_fn(|j| weighed(j).powi(2)), at - near(at) as f64)
+        }).collect();
+        // Shifted by `a` at the middle line, and by `total` more at the last than at the first.
+        let value = |a: f64, total: f64| rows.iter().enumerate().map(|(k, (row, off))| {
+            let x = MIDDLE as f64 + off + a + total * (k as f64 / (n - 1) as f64 - 0.5);
+            let (i, g) = (x.floor() as usize, x - x.floor());
+            let [p, q, r, s] = [row[i - 1], row[i], row[i + 1], row[i + 2]];
+            q + 0.5 * g * (r - p + g * (2.0 * p - 5.0 * q + 4.0 * r - s + g * (3.0 * (q - r) + s - p)))
+        }).sum::<f64>();
+        let mut top = (value(0.0, 0.0), 0f64, 0f64);
+        for g in [2.0, 2.0, 1.0, 1.0, 0.5, 0.5, 0.25, 0.25, 0.125, 0.125, 0.0625, 0.0625] {
+            let from = top;
+            for (a, total) in [-g, 0.0, g].into_iter().flat_map(|a| [-2.0 * g, 0.0, 2.0 * g].map(|t| (from.1 + a, from.2 + t))) {
+                if a.abs() + 0.5 * total.abs() <= FAR as f64 {
+                    let v = value(a, total);
+                    if v > top.0 {
+                        top = (v, a, total);
+                    }
+                }
+            }
+        }
+        (top.1 - 0.5 * top.2, top.2 / (n - 1) as f64)
+    }
+
+    /// How many samples late the first `n` lines are, by their sync pulses as a whole.
+    fn late_by_middle(&self, band: &Baseband, n: usize, window: usize) -> Option<f64> {
         let (mut sum, mut row) = ([0f64; PLACES], [0f32; PLACES]);
-        for k in lines {
+        for k in 0..n {
             let at = self.sync_at(k);
             band.around(at, PLACES / 2, 1, window, 1200.0 + self.offset, &mut row);
             add(&mut sum, &row.map(f64::from), at - near(at) as f64, 1.0);
@@ -359,14 +394,14 @@ impl Picture {
     /// The same by the end of the pulse, where 1200 Hz becomes 1500. For modes
     /// in which a colour runs right up to the sync: where the pulse seems to
     /// begin depends on the picture then, but its end is always the same.
-    fn late_by_end(&self, band: &Baseband, lines: Range<usize>) -> Option<f64> {
+    fn late_by_end(&self, band: &Baseband, n: usize) -> Option<f64> {
         if !self.abuts {
             return None;
         }
         const HALF: usize = PLACES / 2;
         let (sin, cos) = (-TAU * (1350.0 + self.offset - CENTRE) / FS).sin_cos();
         let mut sum = [0f64; PLACES];
-        for k in lines {
+        for k in 0..n {
             let at = self.sync_at(k) + ms(self.mode.sync_len);
             let from = near(at) - HALF as i64;
             if !band.holds(from - 1, PLACES + 1) {

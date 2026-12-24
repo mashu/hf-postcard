@@ -80,6 +80,16 @@ fn aside(got: &[u8], sent: &[u8], w: usize) -> f64 {
     a / b
 }
 
+/// Fine waves of three colours, and beside the sync an edge of its own brightness.
+fn waves(mode: &Mode, edge: impl Fn(f64) -> f64) -> Vec<u8> {
+    (0..mode.width * mode.height).flat_map(|i| {
+        let (x, y) = ((i % mode.width) as f64, (i / mode.width) as f64);
+        let wave = |long: f64, turn: f64| 128.0 + 70.0 * ((x + 0.3 * y) / long + turn).sin();
+        let g = ((x - mode.width as f64 + 24.0) / 12.0).clamp(0.0, 1.0);
+        [wave(5.0, 0.0), wave(4.0, 1.0), wave(6.0, 2.0)].map(|v| (v * (1.0 - g) + edge(y / mode.height as f64) * g) as u8).into_iter().chain([255])
+    }).collect()
+}
+
 /// Whatever stands beside the sync: in some modes a colour runs right up to it.
 #[test]
 fn pictures_lie_where_they_were_sent() {
@@ -88,17 +98,50 @@ fn pictures_lie_where_they_were_sent() {
             scope.spawn(move || {
                 let mode = mode(id);
                 for edge in [20.0, 235.0] {
-                    let sent: Vec<u8> = (0..mode.width * mode.height).flat_map(|i| {
-                        let (x, y) = ((i % mode.width) as f64, (i / mode.width) as f64);
-                        let wave = |long: f64, turn: f64| 128.0 + 70.0 * ((x + 0.3 * y) / long + turn).sin();
-                        let g = ((x - mode.width as f64 + 24.0) / 12.0).clamp(0.0, 1.0);
-                        [wave(5.0, 0.0), wave(4.0, 1.0), wave(6.0, 2.0)].map(|v| (v * (1.0 - g) + edge * g) as u8).into_iter().chain([255])
-                    }).collect();
+                    let sent = waves(mode, |_| edge);
                     let cards = receive(&on_air(&transmit(mode, &sent, Air { rate: RATE, offset: 30.0, ppm: 40.0, phase: 0.0 }), 25.0));
                     let off = aside(&cards[0].received, &sent, mode.width);
                     println!("{id:6} beside {edge:3}: {off:+.2} dots");
                     assert!(off.abs() < 0.15, "{id} lies {off:+.2} dots aside");
                 }
+            });
+        }
+    });
+}
+
+/// How far the last quarter of a picture lies aside of the first, in dots.
+fn tilt(got: &[u8], sent: &[u8], mode: &Mode) -> f64 {
+    let quarter = got.len() / 16 / mode.width * 4 * mode.width;
+    let last = got.len() - quarter;
+    aside(&got[last..], &sent[last..], mode.width) - aside(&got[..quarter], &sent[..quarter], mode.width)
+}
+
+/// Neither what is in a picture tilts it, nor an echo that fades in and out of step.
+#[test]
+fn pictures_stand_upright() {
+    let air = Air { rate: RATE, offset: -20.0, ppm: -30.0, phase: 0.0 };
+    std::thread::scope(|scope| {
+        for id in ["M1", "M2", "S1", "S2", "R36", "PD50"] {
+            scope.spawn(move || {
+                let mode = mode(id);
+                let sent = waves(mode, |y| 20.0 + 215.0 * y);
+                let off = tilt(&receive(&on_air(&transmit(mode, &sent, air), 25.0))[0].received, &sent, mode);
+                println!("{id:6} dark above, bright below: {off:+.2} dots");
+                assert!(off.abs() < 0.3, "{id} is tilted by {off:+.2} dots");
+            });
+        }
+        for (id, turning) in [("S1", 0.04), ("S2", 0.1)] {
+            scope.spawn(move || {
+                let mode = mode(id);
+                let sent = waves(mode, |_| 128.0);
+                let (a, b) = (transmit(mode, &sent, air), transmit(mode, &sent, Air { phase: std::f64::consts::FRAC_PI_2, ..air }));
+                let two: Vec<f32> = (0..a.len()).map(|i| {
+                    let (turn, then) = (i as f64 / RATE * turning, i.saturating_sub(12)); // 1 ms
+                    a[i] + 0.7 * (a[then] * turn.cos() as f32 + b[then] * turn.sin() as f32)
+                }).collect();
+                let off = tilt(&receive(&on_air(&two, 20.0))[0].received, &sent, mode);
+                println!("{id:6} with an echo: {off:+.2} dots");
+                assert!(off.abs() < 1.0, "{id} is tilted by {off:+.2} dots");
             });
         }
     });
