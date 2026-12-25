@@ -429,6 +429,31 @@ mod tests {
         assert!(apart == Some(0) && before != cleaned, "apart by {apart:?}");
     }
 
+    /// Every layer of both kinds learns, and what is shown again and again is learned.
+    #[test]
+    fn all_of_it_learns() {
+        let (on, h, w) = (Device::flex().autodiff(), 32, 48);
+        for (kind, net) in [(Kind::UNet, [8, 12, 16, 20]), (Kind::Conformer, [8, 16, 2, 2])] {
+            let widths = Widths { kind, ears: [8, 4], net, fine: 8 };
+            let (mut net, mut optimizer) = (Net::new(widths, Weights::Fresh, &on), optimizer());
+            let (before, mut off) = (net.weights(), Vec::new());
+            for _ in 0..80 {
+                let mut rng = Rng(7);
+                let sent: Vec<f32> = (0..3 * h * w).map(|i| ((i % w) as f32 / 9.0 + (i / w % h) as f32 / 5.0 + (i / w / h) as f32).sin() * 0.7).collect();
+                let pictures = (0..PLANES * h * w).map(|i| sent[i % sent.len()] * 0.6 + 0.4 * rng.normal() as f32).collect();
+                let sound = (0..3 * EARS * h * w).map(|i| rng.unit() as f32 + sent[i / (EARS * h * w) * h * w + i % (h * w)] * (i / (h * w) % EARS) as f32 / 27.0).collect();
+                let (after, loss) = step(net, &mut optimizer, Pieces { count: 1, h, w, sent, pictures, sound, dot: vec![0.43] }, 4e-3, &on);
+                net = after;
+                off.push(loss.into_scalar::<f32>());
+            }
+            assert!(off[79] < 0.4 * off[0], "{kind:?}: from {} to {}", off[0], off[79]);
+            for (layer, (a, b)) in before.iter().zip(net.weights()).enumerate() {
+                let moved = a.iter().zip(&b).map(|(a, b)| (a - b).abs()).sum::<f32>() / a.len() as f32;
+                assert!(moved > 1e-4, "{kind:?}: layer {layer} moved by {moved}");
+            }
+        }
+    }
+
     /// A piece of a card holds what is at its place in the whole one.
     #[test]
     fn pieces_come_from_where_they_should() {
