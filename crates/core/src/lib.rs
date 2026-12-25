@@ -6,13 +6,17 @@
 
 mod baseband;
 pub mod clean;
+pub mod flac;
+pub mod hear;
 pub mod mend;
 pub mod modes;
 mod picture;
 pub mod receive;
 pub mod send;
+pub mod tape;
 
-pub use mend::Mender;
+pub use mend::{Evidence, Mender};
 pub use modes::{MODES, Mode};
 pub use receive::{Card, Event, Receiver};
 pub use send::{Air, transmit};
+pub use tape::Tape;

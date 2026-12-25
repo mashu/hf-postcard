@@ -34,7 +34,7 @@ h1 { font: 600 1.25rem/1 var(--sans); letter-spacing: -.035em; }
 .state[data-is=error] i { background: var(--danger); }
 @keyframes pulse { 50% { opacity: .35; } }
 
-main { max-width: 78rem; margin: 0 auto; padding: 1.25rem 1.25rem 3.5rem; display: grid; gap: 1.25rem; } main > section:last-child { margin-top: 1rem; }
+main { max-width: 78rem; margin: 0 auto; padding: 1.25rem 1.25rem 4.5rem; display: grid; gap: 1.25rem; } main > section:last-child { margin-top: 1rem; }
 
 /* Where to listen, and the radio's own dial once it is connected. */
 .dial { display: flex; align-items: center; gap: 1rem 1.6rem; flex-wrap: wrap; padding: .9rem 1.1rem; }
@@ -124,6 +124,8 @@ dd { font: 600 1.15rem/1.35 var(--sans); font-variant-numeric: tabular-nums; let
 .got.ticked { border-color: var(--from); box-shadow: 0 0 0 2px var(--from); } .got.ticked::after { content: "✓"; position: absolute; top: .9rem; left: .9rem; width: 1.9rem; height: 1.9rem; border-radius: 50%; display: grid; place-items: center; background: #e2551f; color: #fff; font-weight: 700; pointer-events: none; }
 .tools { display: inline-flex; flex-wrap: wrap; gap: .5rem; } .head button { height: 2.4rem; }
 .undo { position: fixed; z-index: 20; left: 50%; bottom: 1.5rem; transform: translateX(-50%); display: flex; align-items: center; gap: 1rem; padding: .55rem .6rem .55rem 1.1rem; border-radius: 14px; background: #1b2032; color: #eceef5; border: 1px solid rgb(255 255 255 / .16); box-shadow: 0 20px 50px -14px rgb(0 0 0 / .8); font-weight: 500; white-space: nowrap; } .undo button { height: 2.3rem; color: #ffc89b; background: rgb(255 255 255 / .08); border-color: transparent; }
+/* A small sign that is always there, and never in the way of a click. */
+.risk { position: fixed; z-index: 19; right: .75rem; bottom: .75rem; display: flex; align-items: center; gap: .4rem; padding: .3rem .6rem .3rem .5rem; color: #16130a; background: #ffd21f; border-radius: 7px; box-shadow: 0 8px 20px -10px rgb(0 0 0 / .8); font-size: .75rem; font-weight: 500; line-height: 1.3; pointer-events: none; } .risk svg { width: .95rem; height: .95rem; flex: none; }
 .got img { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: contain; background: #06070b; border-radius: 10px; }
 .got b { display: block; margin: .6rem .35rem 0; font-weight: 600; } .got span { display: block; margin: 0 .35rem; color: var(--muted); font-size: .8125rem; font-weight: 400; }
 .none { padding: 2.2rem 1.2rem; text-align: center; color: var(--muted); border: 1.5px dashed var(--line-strong); border-radius: 18px; margin-top: 1rem; }
@@ -132,8 +134,10 @@ dd { font: 600 1.15rem/1.35 var(--sans); font-variant-numeric: tabular-nums; let
 dialog { color: var(--text); background: var(--panel); border: 1px solid var(--line-strong); border-radius: 20px; padding: 0; box-shadow: 0 40px 100px -20px rgb(0 0 0 / .8); max-width: calc(100vw - 1.5rem); }
 dialog::backdrop { background: rgb(4 5 9 / .72); }
 dialog[open] { animation: open .18s ease-out; } @keyframes open { from { opacity: 0; transform: scale(.97); } }
-#big { width: 60rem; } #big canvas { display: block; width: 100%; height: min(74vh, 45rem); object-fit: contain; background: #06070b; }
+#big { width: 60rem; } #big canvas { display: block; width: 100%; height: min(calc(100vh - 15.5rem), 45rem); object-fit: contain; background: #06070b; }
 .foot { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; padding: .9rem 1.1rem; } .foot div { flex: 1 1 14rem; } .foot span { color: var(--muted); font-size: .875rem; }
+.tape { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; padding: .9rem 1.1rem; border-top: 1px solid var(--line); } .tape audio { flex: 1 1 12rem; height: 2.75rem; } .tape select { flex: none; width: 10.8rem; }
+#tapesays { padding: 0 1.1rem .9rem; color: var(--muted); font-size: .875rem; } #tapesays:empty { display: none; } #tapesays.problem { color: var(--danger); } .tape[hidden] + #tapesays { padding-top: .1rem; }
 #kiwi { width: 28rem; } #kiwi form { padding: 1.3rem; display: grid; gap: 1rem; } #kiwi h3 { font: 600 1.25rem/1.2 var(--sans); letter-spacing: -.025em; } #kiwi p, .hint { color: var(--muted); font-size: .875rem; } .hint.problem { color: var(--danger); } .hint:empty { display: none; }
 label.field { display: grid; gap: .4rem; font-size: .875rem; color: var(--muted); } .input { padding: 0 .85rem; width: 100%; font-size: 1rem; }
 #inputs, #catbox { width: 29rem; } .sheet { padding: 1.3rem; display: grid; gap: .9rem; } .sheet h3 { font: 600 1.25rem/1.2 var(--sans); letter-spacing: -.025em; }
@@ -145,5 +149,5 @@ label.field { display: grid; gap: .4rem; font-size: .875rem; color: var(--muted)
 .drop .stage { outline: 3px dashed var(--from); outline-offset: 4px; }
 
 @media (max-width: 62rem) { .set, .deskgrid { grid-template-columns: minmax(0, 1fr); } .fall { min-height: 14rem; } }
-@media (max-width: 40rem) { .tag { display: none; } main { padding: .9rem .8rem 2.5rem; gap: 1.75rem; } .dock { display: grid; grid-template-columns: 1fr 1fr; } .dock .grow { display: none; } .radio, #now { grid-column: 1 / -1; } #pick { flex: 1; width: 0; } .idle p { display: none; } .spots { grid-template-columns: repeat(3, 1fr); } #album { grid-template-columns: 1fr 1fr; gap: .7rem; } .desk { padding: .9rem; } .row.three { grid-template-columns: 1fr 1fr; } }
+@media (max-width: 40rem) { .tag { display: none; } main { padding: .9rem .8rem 3.8rem; gap: 1.75rem; } .undo { bottom: 3.2rem; } #big canvas { height: 38vh; } .tape select { width: 100%; } .dock { display: grid; grid-template-columns: 1fr 1fr; } .dock .grow { display: none; } .radio, #now { grid-column: 1 / -1; } #pick { flex: 1; width: 0; } .idle p { display: none; } .spots { grid-template-columns: repeat(3, 1fr); } #album { grid-template-columns: 1fr 1fr; gap: .7rem; } .desk { padding: .9rem; } .row.three { grid-template-columns: 1fr 1fr; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }

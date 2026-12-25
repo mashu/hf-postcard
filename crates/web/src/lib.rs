@@ -6,7 +6,7 @@
 
 use std::cell::RefCell;
 
-use postcard_core::{Air, Event, MODES, Mender, Mode, Receiver, transmit};
+use postcard_core::{Air, Event, MODES, Mender, Mode, Receiver, Tape, flac, transmit};
 
 #[derive(Default)]
 struct Told {
@@ -16,15 +16,28 @@ struct Told {
 
 struct State {
     receiver: Receiver,
-    waiting: std::collections::VecDeque<Event>,
+    tape: Tape,
+    /// What has happened, each card with its sound as FLAC.
+    waiting: std::collections::VecDeque<(Event, Vec<u8>)>,
     mender: Option<Mender>,
     told: Told,
     input: Vec<u8>,
 }
 
+impl State {
+    /// A card's sound is taken off the tape while it is still there.
+    fn gather(&mut self) {
+        for event in self.receiver.events() {
+            let sound = if let Event::End(Some(card)) = &event { flac::encode(&self.tape.last(card.ago), self.tape.rate() as u32) } else { Vec::new() };
+            self.waiting.push_back((event, sound));
+        }
+    }
+}
+
 thread_local! {
     static STATE: RefCell<State> = RefCell::new(State {
-        receiver: Receiver::new(), waiting: Default::default(), mender: None, told: Told::default(), input: Vec::new(),
+        receiver: Receiver::new(), tape: Tape::default(), waiting: Default::default(), mender: None, told: Told::default(),
+        input: Vec::new(),
     });
 }
 
@@ -56,6 +69,7 @@ fn floats(bytes: &[u8]) -> Vec<f32> {
 pub extern "C" fn push(rate: f64) {
     with(|s| {
         let audio = floats(&s.input);
+        s.tape.push(&audio, rate);
         s.receiver.push(&audio, rate);
     });
 }
@@ -83,7 +97,11 @@ pub extern "C" fn finish() {
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn reset() {
-    with(|s| s.receiver.reset());
+    with(|s| {
+        s.receiver.reset();
+        s.gather();
+        s.tape.clear();
+    });
 }
 
 /// The next thing that happened: 1 a header, 2 a beginning, 3 rows, 4 what is
@@ -91,8 +109,8 @@ pub extern "C" fn reset() {
 #[unsafe(no_mangle)]
 pub extern "C" fn next() -> u32 {
     with(|s| {
-        s.waiting.extend(s.receiver.events());
-        let Some(event) = s.waiting.pop_front() else { return 0 };
+        s.gather();
+        let Some((event, sound)) = s.waiting.pop_front() else { return 0 };
         let (kind, numbers, data) = match event {
             Event::Vis { code, mode } => (1, vec![code.into(), mode.map_or(-1.0, place)], vec![]),
             Event::Begin { mode, joined, offset } => (2, vec![place(mode), yes(joined), offset], vec![]),
@@ -103,13 +121,13 @@ pub extern "C" fn next() -> u32 {
                 let card = *card;
                 let (w, h) = (card.mode.width, card.mode.height);
                 // The network has learned from cards of this width.
-                let mended = s.mender.as_ref().zip(card.trust.as_ref()).filter(|_| w == 320).map(|(net, trust)| {
-                    let mut out = net.mend(&card.cleaned, &card.received, trust, w, h);
+                let mended = s.mender.as_ref().zip(card.evidence.as_ref()).filter(|_| w == 320).map(|(net, evidence)| {
+                    let mut out = net.mend(&card.cleaned, &card.received, evidence, w, h);
                     out[4 * w * card.rows..].chunks_exact_mut(4).for_each(|dot| dot[..3].fill(0));
                     out
                 });
                 let numbers = vec![1.0, place(card.mode), card.rows as f64, yes(card.complete), yes(card.joined), card.offset];
-                (5, numbers, [Some(card.received), Some(card.cleaned), mended].into_iter().flatten().collect())
+                (5, numbers, vec![card.received, card.cleaned, sound, mended.unwrap_or_default()])
             }
             Event::Band { column, level } => (6, vec![level], vec![column]),
         };

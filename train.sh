@@ -1,0 +1,143 @@
+#!/bin/sh
+# Trains a network that decodes SSTV pictures, on an NVIDIA card. There are two
+# kinds, and a command for each; type it and leave it running:
+#
+#     ./train.sh unet             4 hours, log in data/unet.log
+#     ./train.sh conformer        4 hours, log in data/conformer.log
+#     ./train.sh both             one after the other, for a night
+#
+# Everything needed is fetched and made the first time, which takes about an
+# hour more. The log ends with how good the network has become, beside the
+# others there are. Closing the terminal does not stop it, Ctrl-C does; started
+# again, it goes on from the best so far.
+#
+#     HOURS=8 ./train.sh unet     for longer; 0.2 for a trial
+#     NOISE=~/band ./train.sh ... half of the cards with the noise of your own band:
+#                                 a folder of WAV files (16 bits) without a picture
+#                                 on them, USB, about 14.230 MHz, some minutes each
+#     MORE=1 ./train.sh ...       40 000 more photographs (6 GB)
+#
+# What it does: it tries the graphics card with both kinds, fetches photographs,
+# sends them over made-up HF paths, receives them with Postcard's own receiver,
+# and trains the network on what the sound said. Both kinds get the same cards,
+# and while they train new cards take the place of old ones. Your own
+# photographs count too: put them in data/photos/train.
+#
+# Needs Linux (or WSL 2), Rust, a C compiler, curl, unzip, the NVIDIA driver
+# with the CUDA toolkit (12 or 13), and 21 GB on the disk, an SSD if possible.
+set -eu
+cd "$(dirname "$0")"
+kind=${1:-}
+case $kind in unet | conformer | both) ;; *) sed -n '2,19s/^# \{0,1\}//p' train.sh; exit 1 ;; esac
+trap '' HUP
+if [ "$kind" = both ]; then
+    ./train.sh unet || true
+    exec ./train.sh conformer
+fi
+if [ -z "${LOGGED:-}" ]; then
+    mkdir -p data
+    LOGGED=1 ./train.sh "$kind" 2>&1 | tee -a "data/$kind.log"
+    exit
+fi
+
+HOURS=${HOURS:-4} CARDS=${CARDS:-2000} HELD=${HELD:-120} DEVICE=${DEVICE:-cuda wgpu} BATCH=${BATCH:-8 4} NOISE=${NOISE:-} MORE=${MORE:-}
+NET=data/$kind.net
+say() { echo "$(date '+%F %H:%M')  $*"; }
+fail() { say "STOPPED: $*"; exit 1; }
+say "$kind, for $HOURS hours"
+
+# What would go wrong is to go wrong now, while someone is looking.
+[ -d "$HOME/.cargo/bin" ] && PATH=$PATH:$HOME/.cargo/bin
+if [ -d /usr/local/cuda/bin ]; then PATH=$PATH:/usr/local/cuda/bin; export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}/usr/local/cuda/lib64"; fi
+for tool in cc curl unzip flock; do command -v $tool > /dev/null || fail "$tool is missing: sudo apt install build-essential curl unzip util-linux"; done
+command -v cargo > /dev/null || fail "Rust is missing: curl https://sh.rustup.rs -sSf | sh -s -- -y"
+[ -z "$NOISE" ] || [ -d "$NOISE" ] || fail "$NOISE is not a folder"
+case $DEVICE in cuda*) nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader || fail "no NVIDIA card or no driver for it here (DEVICE=wgpu takes any other card)" ;; esac
+
+need=$((CARDS * 8 / 1024 + 6 + ${MORE:+13} + 0 - $(du -sk data | cut -f1) / 1048576)) free=$(($(df -Pk data | awk 'NR == 2 { print $4 }') / 1048576))
+[ "$free" -ge "$need" ] || fail "$need GB of free disk are needed, $free are there; CARDS=1000 needs 8 less"
+
+# If both kinds are started at once, one gets everything ready and the other waits.
+exec 9> data/lock
+flock -n 9 || { say "waiting for the other one to get everything ready"; flock 9; }
+
+# For this machine's own processor: the receiver is then half as fast again.
+# Without link-time optimization: that is for what is released, and takes long.
+export RUSTFLAGS="${RUSTFLAGS:--C target-cpu=native}" CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+train=
+most="--most 5"
+[ "$DEVICE" != cpu ] || most=
+for device in $DEVICE; do
+    say "building for $device (takes some minutes the first time)"
+    target=${TARGET:-target/train}-$device
+    CARGO_TARGET_DIR=$target cargo build -q --release --locked -p postcard-train --features "${device#cpu}" 9>&- || continue
+    for batch in $BATCH; do
+        say "trying $device with $batch pieces at a time"
+        if timeout 900 "$target/release/postcard-train" try --device "$device" --batch "$batch" $most 9>&-; then train=$target/release/postcard-train; break 2; fi
+    done
+done
+[ -n "$train" ] || fail "neither kind of network can be trained here: the reason is above. Is the CUDA toolkit installed (nvcc --version)?"
+say "the graphics card works. From here on it can be left alone."
+
+# Photographs: COCO 2017, 640 by 480. The last 200 are only ever used to judge.
+fetch() { # name, where to
+    [ ! -f "data/$1.done" ] || return 0
+    mkdir -p data/photos "$2"
+    say "fetching the photographs of COCO $1"
+    for try in 1 2 3 4 5; do
+        curl -fsSL --retry 5 -C - -o "data/$1.zip" "https://s3.amazonaws.com/images.cocodataset.org/zips/$1.zip" && break
+        [ "$try" -lt 5 ] || fail "the photographs could not be fetched"
+        sleep 60
+    done
+    unzip -qoj "data/$1.zip" -d "$2"
+    rm "data/$1.zip"
+    touch "data/$1.done"
+}
+fetch val2017 data/photos/train
+if [ ! -d data/photos/val ]; then
+    mkdir -p data/photos/new
+    ls data/photos/train | grep -E '^[0-9]{12}\.jpg$' | tail -n 200 | while read -r f; do mv "data/photos/train/$f" data/photos/new/; done
+    mv data/photos/new data/photos/val
+fi
+[ -z "$MORE" ] || fetch test2017 data/photos/train/more
+
+# The sort of damage that the cards have. Those of an older sort make way for
+# new ones, and networks that learned from them are set aside.
+sort=2
+if [ "$(cat data/sort 2> /dev/null)" != $sort ]; then
+    rm -f data/train/*.card data/val/*.card
+    for net in data/unet.net data/conformer.net; do [ ! -f "$net" ] || mv "$net" "$net.before"; done
+    echo $sort > data/sort
+fi
+say "making the cards"
+rm -f data/train/*.new data/val/*.new
+"$train" cards --photos data/photos/val --out data/val --count "$HELD" --seed 99 ${NOISE:+--noise "$NOISE"} 9>&-
+"$train" cards --photos data/photos/train --out data/train --count "$CARDS" ${NOISE:+--noise "$NOISE"} 9>&-
+exec 9>&-
+# New ones for old, while the network trains.
+nice -n 10 "$train" cards --photos data/photos/train --out data/train --count "$CARDS" --renew yes ${NOISE:+--noise "$NOISE"} > "data/$kind-cards.log" 2>&1 &
+maker=$!
+trap 'kill $maker 2> /dev/null || true' EXIT
+trap 'exit 1' INT TERM
+
+# Goes on from the best so far, if there is one; also if it should break off.
+say "training"
+end=$(awk "BEGIN { print int($(date +%s) + 3600 * $HOURS) }")
+for again in 1 2 3; do
+    from=
+    [ ! -f "$NET" ] || from="--from $NET"
+    "$train" train --net "$kind" --data data/train --val data/val --out "$NET" $from --steps 100000000 --minutes "$(awk "BEGIN { print ($end - $(date +%s)) / 60 }")" --batch "$batch" --device "$device" && break
+    say "the training broke off"
+    [ "$(date +%s)" -lt "$end" ] || break
+done
+kill $maker 2> /dev/null || true
+
+echo
+say "RESULTS, $device, $batch pieces at a time"
+for net in models/postcard.net data/unet.net data/conformer.net; do
+    [ -f "$net" ] || continue
+    echo; echo "$net:"
+    "$train" score --net "$net" --val data/val
+done
+echo
+echo "To use this one in the page: cp $NET models/postcard.net && ./build.sh"

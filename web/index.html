@@ -111,14 +111,19 @@
   <section aria-labelledby="got">
     <div class="head"><h2 id="got">Received cards</h2><p id="count"></p><span class="grow"></span><button id="pickcards" hidden>Select</button><span class="tools" id="picktools" hidden><button id="pickall">Select all</button><button id="pickdrop" class="stop">Delete</button><button id="pickno">Cancel</button></span></div>
     <div id="album"></div>
-    <div class="none" id="none">Cards you receive are kept here, in this browser only.</div>
+    <div class="none" id="none">Cards you receive are kept here with their sound, in this browser only.</div>
   </section>
 </main>
+
+<aside class="risk"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 22.400 21H1.600z" fill="none" stroke="currentColor" stroke-width="2.200" stroke-linejoin="round"/><path d="M12 9.500v5M12 17.600v.100" stroke="currentColor" stroke-width="2.400" stroke-linecap="round"/></svg>Transmit at your own risk. No liability for damage.</aside>
 
 <div class="undo" id="undo" role="status" hidden><span id="undosay"></span><button id="undoit">Undo</button></div>
 
 <dialog id="big" aria-label="Received card"><canvas id="bigimg" role="img" aria-label="Received card"></canvas>
-  <div class="foot"><div><b id="bigmode"></b><br><span id="bigtext"></span></div><label class="bigfine">Sharpness<input type="range" id="bigfine" min="0" max="100"></label><button id="bigswap">Cleaned</button><button id="drop" class="stop">Delete</button><button id="save" class="primary">Save PNG</button><button id="shut">Close</button></div></dialog>
+  <div class="foot"><div><b id="bigmode"></b><br><span id="bigtext"></span></div><label class="bigfine">Sharpness<input type="range" id="bigfine" min="0" max="100"></label><button id="bigswap">Cleaned</button><button id="drop" class="stop">Delete</button><button id="save" class="primary">Save PNG</button><button id="shut">Close</button></div>
+  <div class="tape" id="tape"><audio id="play" controls preload="metadata" aria-label="The sound this card was made from"></audio><button id="flac" title="Save the sound this card was made from. Dropped on the page, it is decoded again.">Save FLAC</button>
+    <select id="asmode" aria-label="Mode to decode it in"><option value="">Mode: automatic</option></select><select id="asnet" aria-label="Network to mend it with"><option value="">Network: built in</option><option value="file">From a file…</option></select><button id="again" title="Make the picture anew from its sound. The new one is kept beside this one.">Decode again</button></div>
+  <p id="tapesays" role="status"></p></dialog>
 
 <dialog id="catbox" aria-labelledby="cathead"><div class="sheet">
   <h3 id="cathead">Connect the radio's CAT port</h3>
@@ -147,7 +152,7 @@
   <p id="facts"></p>
   <div class="end"><button id="look">Look again</button><button id="inshut">Close</button><button class="primary" id="golisten">Listen</button></div>
 </div></dialog>
-<input type="file" id="file" accept="audio/*,video/*,.wav,.flac,.ogg,.mp3" hidden>
+<input type="file" id="file" accept="audio/*,video/*,.wav,.flac,.ogg,.mp3" hidden><input type="file" id="netfile" accept=".net" hidden>
 
 <script type="module" src="app.js"></script>
 </body>

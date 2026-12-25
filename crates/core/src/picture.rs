@@ -13,7 +13,11 @@ const LONGEST: usize = 60;
 
 /// A tone, by its place among the tones, as brightness from 0 to 255.
 pub fn brightness(tone: f64) -> f64 {
-    (FIRST + tone * APART - 1500.0) * 255.0 / 800.0
+    shade(FIRST + tone * APART)
+}
+/// Hz as brightness.
+pub fn shade(f: f64) -> f64 {
+    (f - 1500.0) * 255.0 / 800.0
 }
 
 /// A Hann window.

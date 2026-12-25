@@ -9,6 +9,8 @@
 
 use crate::baseband::{Baseband, FS, ms, near};
 use crate::clean::clean;
+use crate::hear::hear;
+use crate::mend::Evidence;
 use crate::modes::{Kind, MODES, Mode, by_id, by_vis};
 use crate::picture::{Picture, Windows};
 use std::f64::consts::TAU;
@@ -22,11 +24,14 @@ pub struct Card {
     pub complete: bool,
     pub joined: bool,
     pub offset: f64,
+    /// Seconds since half a second before its header.
+    pub ago: f64,
     /// RGBA, every dot on its own.
     pub received: Vec<u8>,
     /// RGBA, each dot weighed against its neighbours.
     pub cleaned: Vec<u8>,
-    pub trust: Option<[Vec<u8>; 3]>,
+    /// What the network goes by; only in modes that send red, green and blue.
+    pub evidence: Option<Evidence>,
 }
 
 pub enum Event {
@@ -48,6 +53,8 @@ const BINS: usize = 97;
 const LOW: f64 = 900.0;
 const STEP: f64 = 12.5;
 const RING: usize = 256;
+/// Milliseconds from the first tone of a header to the end of its code.
+const HEADER: f64 = 910.0;
 fn bin(f: f64) -> i64 {
     near((f - LOW) / STEP)
 }
@@ -386,9 +393,11 @@ impl Receiver {
                 dot[..3].fill(0);
             }
         }
+        let evidence = cleaned.trust.map(|trust| Evidence { trust, sound: hear(&p, &self.band), dot: p.mode.scans[0].len as f32 / p.mode.width as f32 });
+        let ago = (self.band.have as f64 - p.start) / FS + (p.mode.lead + HEADER) / 1000.0 + 0.5;
         self.events.push(Event::End(Some(Box::new(Card {
-            mode: p.mode, rows, complete: complete && !p.joined, joined: p.joined, offset: p.offset,
-            received: p.out, cleaned: cleaned.picture, trust: cleaned.trust,
+            mode: p.mode, rows, complete: complete && !p.joined, joined: p.joined, offset: p.offset, ago,
+            received: p.out, cleaned: cleaned.picture, evidence,
         }))));
     }
 

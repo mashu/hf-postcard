@@ -16,15 +16,34 @@ It opens the page by itself; the hosted page can also use it (choose the radio i
 
 Sending needs CAT (Chrome or Edge), so that the frequency is known, and is only possible within 3 kHz of the IARU Region 1 image frequencies. The radio is keyed by RTS, which drops if the program stops. On a Yaesu FTX-1: *RADIO SETTING → MODE SSB → RPTT SELECT: RTS*, on the Standard port.
 
+**Transmit at your own risk.** No liability is accepted for damage.
+
+## Received cards
+
+Each card is kept in the browser together with the sound it was made from, as FLAC (about 1 MB a minute, 11 to 16 kHz, nothing lost in it that the receiver uses). Open a card to:
+
+- play the sound, or save it with *Save FLAC*;
+- *Decode again*, in another mode or with another network: choose a `.net` file, such as `data/conformer.net` from the training below. The new card is put beside the old one, so that they can be compared;
+- delete it. *Undo* brings it back for ten seconds.
+
+A saved FLAC dropped on the page is decoded again too, now or with a later version. It holds the time and the frequency it was heard at.
+
 ## Network
 
+The network decodes from the sound: it is given how strong 24 tones were at every dot of every colour, not a finished picture. There are two kinds, a U-Net and a Conformer laid over the picture. To train them on an NVIDIA card, on Linux:
+
 ```
-cargo run --release -p postcard-train -- cards --photos PHOTOS --out data/train --count 5000
-cargo run --release -p postcard-train -- cards --photos OTHER_PHOTOS --out data/val --count 100
-cargo run --release -p postcard-train --features cuda -- train --data data/train --val data/val --out models/postcard.net
+./train.sh unet
+./train.sh conformer
 ```
 
-The network in `models/` was trained on photographs of the BSDS500 data set.
+Each takes 4 hours, and an hour more the first time; `./train.sh both` does one after the other. The logs are `data/unet.log` and `data/conformer.log`, and end with a comparison of all networks there are.
+
+The script fetches 5000 photographs (COCO 2017, 0.8 GB), puts callsigns and lettering on them, sends them over simulated HF paths (fading, echoes that shift parts of lines, noise, static crashes, Morse, other stations, a pumping AGC, uneven clocks, sound lost or played twice), receives them with Postcard's own receiver, and trains while new cards replace old ones. Started again, it goes on from the best so far. `HOURS=8 ./train.sh unet` trains for longer.
+
+It learns your own band's noise from recordings without a picture on them, as WAV files in a folder: `NOISE=~/band ./train.sh unet`. The rest is explained in [train.sh](train.sh).
+
+The network in `models/` is still one from before, trained on photographs of the BSDS500 data set, that mends the cleaned picture. The page takes all three kinds.
 
 ## Licence
 
