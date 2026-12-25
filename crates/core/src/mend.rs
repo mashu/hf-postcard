@@ -1,8 +1,18 @@
-//! The network that mends a card: a small U-Net with one block of attention.
+//! The network that decodes a card: a small U-Net with one block of attention.
+//!
+//! It goes by the sound: how strong 24 tones were at every dot (hear.rs). Two
+//! small layers, the same for red, green and blue, turn those into planes that
+//! stand beside the picture as cleaned and as received and how far each dot can
+//! be trusted. The U-Net works on all that at half the size, for the picture at
+//! large; four layers after it work at full size, for what is fine. Both say
+//! what to add to the cleaned picture.
+//!
 //! The trainer (crates/train) has the same network in Burn; a test there holds
-//! the two together.
+//! the two together. A network from before, which has only the pictures to go
+//! by, is still understood.
 
 use crate::baseband::dot;
+use crate::hear::EARS;
 
 /// Planes one after the other.
 struct Maps {
@@ -12,8 +22,26 @@ struct Maps {
     v: Vec<f32>,
 }
 
+/// What the sound said, as the network takes it: tones, then brightnesses.
+pub fn scaled(ear: usize, v: u8) -> f32 {
+    if ear < 24 { f32::from(v) / 64.0 - 1.0 } else { f32::from(v) / 127.5 - 1.0 }
+}
+
+/// What the network goes by besides the pictures.
+pub struct Evidence {
+    /// How far each dot of red, green and blue can be trusted.
+    pub trust: [Vec<u8>; 3],
+    /// What the sound said at each dot (hear.rs).
+    pub sound: Vec<u8>,
+    /// How long a dot lasts, in milliseconds.
+    pub dot: f32,
+}
+
 pub struct Mender {
     pub widths: [usize; 4],
+    /// The widths of the two layers that hear, and of those that work at full
+    /// size; none in a network from before.
+    ears: Option<([usize; 2], usize)>,
     sharp: f32,
     layers: Vec<Vec<f32>>,
 }
@@ -59,6 +87,28 @@ fn larger(x: &Maps) -> Maps {
     Maps { c: x.c, h: 2 * x.h, w: 2 * x.w, v }
 }
 
+/// Four dots become one of four times the depth, which is cheaper to work on.
+fn fold(x: &Maps) -> Maps {
+    let (h, w) = (x.h / 2, x.w / 2);
+    let mut v = vec![0f32; x.v.len()];
+    for (i, out) in v.chunks_exact_mut(h * w).enumerate() {
+        let plane = &x.v[i / 4 * x.h * x.w..];
+        for (at, out) in out.iter_mut().enumerate() {
+            *out = plane[(2 * (at / w) + i % 4 / 2) * x.w + 2 * (at % w) + i % 2];
+        }
+    }
+    Maps { c: 4 * x.c, h, w, v }
+}
+/// And back.
+fn unfold(x: &Maps) -> Maps {
+    let (h, w, n) = (2 * x.h, 2 * x.w, x.h * x.w);
+    let v = (0..x.c / 4 * h * w).map(|i| {
+        let (plane, y, i) = (i / (h * w), i / w % h, i % w);
+        x.v[(4 * plane + 2 * (y % 2) + i % 2) * n + y / 2 * x.w + i / 2]
+    }).collect();
+    Maps { c: x.c / 4, h, w, v }
+}
+
 /// A 3 by 3 convolution with noughts about the edge.
 fn conv(x: &Maps, to: usize, step: usize, w: &[f32], bias: &[f32]) -> Maps {
     let (wide, high) = (x.w + 2, x.h + 2);
@@ -99,6 +149,24 @@ fn conv(x: &Maps, to: usize, step: usize, w: &[f32], bias: &[f32]) -> Maps {
     Maps { c: to, h, w: width, v }
 }
 
+/// Every dot on its own: each new plane is a sum of the old ones.
+fn mix(x: &Maps, to: usize, w: &[f32], bias: &[f32]) -> Maps {
+    const SOME: usize = 1024; // dots at a time, which the processor keeps at hand
+    let n = x.h * x.w;
+    let mut v = vec![0f32; to * n];
+    for from in (0..n).step_by(SOME) {
+        let some = from..(from + SOME).min(n);
+        for ((out, bias), w) in v.chunks_exact_mut(n).zip(bias).zip(w.chunks_exact(x.c)) {
+            let out = &mut out[some.clone()];
+            out.fill(*bias);
+            for (plane, k) in x.v.chunks_exact(n).zip(w) {
+                out.iter_mut().zip(&plane[some.clone()]).for_each(|(o, p)| *o += k * p);
+            }
+        }
+    }
+    Maps { c: to, h: x.h, w: x.w, v }
+}
+
 /// Rows times a square matrix.
 fn times(rows: &[f32], m: &[f32], c: usize) -> Vec<f32> {
     let mut out = vec![0f32; rows.len()];
@@ -122,15 +190,17 @@ impl Mender {
     pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
         let end = bytes.iter().position(|&b| b == b'\n')?;
         let head = std::str::from_utf8(&bytes[..end]).ok()?;
-        if !head.contains("\"postcard_net\":1") {
-            return None;
-        }
+        let ears = match *list(head, "postcard_net")?.first()? as u8 {
+            1 => None,
+            2 => Some((list(head, "ears")?.iter().map(|&n| n as usize).collect::<Vec<_>>().try_into().ok()?, *list(head, "fine")?.first()? as usize)),
+            _ => return None,
+        };
         let widths = list(head, "widths")?.iter().map(|&n| n as usize).collect::<Vec<_>>().try_into().ok()?;
         let mut rest = bytes[end + 1..].chunks_exact(2).map(|b| whole(u16::from_le_bytes([b[0], b[1]])));
         let sizes: Vec<usize> = list(head, "sizes")?.iter().map(|&n| n as usize).collect();
         let layers: Vec<Vec<f32>> = sizes.iter().map(|&n| rest.by_ref().take(n).collect()).collect();
-        let whole = layers.iter().zip(&sizes).all(|(l, &n)| l.len() == n) && layers.len() == 52;
-        whole.then_some(Self { widths, sharp: *list(head, "sharp")?.first()? as f32, layers })
+        let whole = layers.iter().zip(&sizes).all(|(l, &n)| l.len() == n) && layers.len() == if ears.is_some() { 64 } else { 52 };
+        whole.then_some(Self { widths, ears, sharp: *list(head, "sharp")?.first()? as f32, layers })
     }
 
     fn look(&self, x: &Maps, m: [&[f32]; 4]) -> Maps {
@@ -155,28 +225,64 @@ impl Mender {
         out
     }
 
-    /// The card mended. `cleaned` and `received` are RGBA, `trust` a byte a dot
-    /// for red, green and blue. Edges are repeated up to a multiple of 16.
-    pub fn mend(&self, cleaned: &[u8], received: &[u8], trust: &[Vec<u8>; 3], w: usize, h: usize) -> Vec<u8> {
-        let (hw, hh) = (w.next_multiple_of(16) / 2, h.next_multiple_of(16) / 2);
-        let mut x = Maps { c: 36, h: hh, w: hw, v: vec![0.0; 36 * hh * hw] };
-        for y in 0..2 * hh {
-            for i in 0..2 * hw {
-                let s = y.min(h - 1) * w + i.min(w - 1);
-                let (at, part) = ((y / 2) * hw + i / 2, 2 * (y % 2) + i % 2);
-                for c in 0..3 {
-                    for (p, v) in [cleaned[4 * s + c], received[4 * s + c], trust[c][s]].into_iter().enumerate() {
-                        x.v[(4 * (3 * p + c) + part) * hh * hw + at] = f32::from(v) / 127.5 - 1.0;
-                    }
-                }
-            }
-        }
+    /// The card as the network makes it out. `cleaned` and `received` are RGBA.
+    /// Edges are repeated up to a multiple of 16.
+    pub fn mend(&self, cleaned: &[u8], received: &[u8], evidence: &Evidence, w: usize, h: usize) -> Vec<u8> {
+        let (wide, high) = (w.next_multiple_of(16), h.next_multiple_of(16));
+        // Where in the card each dot of a plane is.
+        let from: Vec<usize> = (0..wide * high).map(|i| (i / wide).min(h - 1) * w + (i % wide).min(w - 1)).collect();
         let mut layers = self.layers.iter().map(Vec::as_slice);
         let mut next = || layers.next().unwrap_or(&[]);
+        let mut x = Maps { c: 0, h: high, w: wide, v: Vec::new() };
+        if let Some(([one, two], _)) = self.ears {
+            let [w1, b1, w2, b2] = [next(), next(), next(), next()];
+            for c in 0..3 {
+                let mut told = Maps { c: EARS + 1, h: high, w: wide, v: Vec::with_capacity((EARS + 1) * from.len()) };
+                for ear in 0..EARS {
+                    told.v.extend(from.iter().map(|s| scaled(ear, evidence.sound[((s / w * 3 + c) * EARS + ear) * w + s % w])));
+                }
+                told.v.resize((EARS + 1) * from.len(), evidence.dot.log2());
+                x.v.extend(relu(mix(&relu(mix(&told, one, w1, b1)), two, w2, b2)).v);
+            }
+            x.c += 3 * two;
+        }
+        let level = |v: u8| f32::from(v) / 127.5 - 1.0;
+        for picture in [cleaned, received] {
+            for c in 0..3 {
+                x.v.extend(from.iter().map(|s| level(picture[4 * s + c])));
+            }
+        }
+        for trust in &evidence.trust {
+            x.v.extend(from.iter().map(|&s| level(trust[s])));
+        }
+        x.c += 9;
+        let y = self.think(&fold(&x), &mut next);
+        let mut more = unfold(&conv(&y, 12, 1, next(), next()));
+        if let Some((_, fine)) = self.ears {
+            let y = unfold(&y);
+            x.c += y.c;
+            x.v.extend(y.v);
+            for _ in 0..3 {
+                x = relu(conv(&x, fine, 1, next(), next()));
+            }
+            more = add(more, &conv(&x, 3, 1, next(), next()));
+        }
+        let mut out = cleaned.to_vec();
+        for (i, dot) in out.chunks_exact_mut(4).enumerate() {
+            for c in 0..3 {
+                let more = 127.5 * more.v[(c * high + i / w) * wide + i % w];
+                dot[c] = (f32::from(dot[c]) + more).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+        out
+    }
+
+    /// The U-Net, but for its last layer.
+    fn think<'a>(&self, x: &Maps, next: &mut impl FnMut() -> &'a [f32]) -> Maps {
         let [a, b, c, d] = self.widths;
         macro_rules! conv { ($x:expr, $to:expr, $step:expr) => {{ let (w, bias) = (next(), next()); conv($x, $to, $step, w, bias) }}; }
         macro_rules! block { ($x:expr) => {{ let x = $x; let y = conv!(&relu(copy(&x)), x.c, 1); add(conv!(&relu(y), x.c, 1), &x) }}; }
-        let x0 = block!(conv!(&x, a, 1));
+        let x0 = block!(conv!(x, a, 1));
         let x1 = block!(conv!(&relu(copy(&x0)), b, 2));
         let x2 = block!(conv!(&relu(copy(&x1)), c, 2));
         let x3 = block!(conv!(&relu(copy(&x2)), d, 2));
@@ -184,18 +290,6 @@ impl Mender {
         let x3 = block!(self.look(&x3, look));
         let y2 = block!(add(conv!(&larger(&relu(x3)), c, 1), &x2));
         let y1 = block!(add(conv!(&larger(&relu(y2)), b, 1), &x1));
-        let y0 = block!(add(conv!(&larger(&relu(y1)), a, 1), &x0));
-        let z = conv!(&relu(y0), 12, 1);
-        let mut out = cleaned.to_vec();
-        for y in 0..h {
-            for i in 0..w {
-                for c in 0..3 {
-                    let add = 127.5 * z.v[(4 * c + 2 * (y % 2) + i % 2) * hh * hw + (y / 2) * hw + i / 2];
-                    let dot = &mut out[4 * (y * w + i) + c];
-                    *dot = (f32::from(*dot) + add).round().clamp(0.0, 255.0) as u8;
-                }
-            }
-        }
-        out
+        relu(block!(add(conv!(&larger(&relu(y1)), a, 1), &x0)))
     }
 }

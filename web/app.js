@@ -64,7 +64,7 @@ const heard = {
   band(e) { lastBand = e; rain(e.col); },
 };
 let both = null;                                   // the last card in each of its versions
-const TELL = { Mended: "Mended: a small neural network, trained on simulated HF cards, has corrected the cleaned picture. It can be wrong, so check a callsign in the other views.", Cleaned: "Cleaned: each dot is weighed against its neighbours and the other two colours, using only what was heard.", "As received": "As received: every dot on its own." };
+const TELL = { Mended: "Mended: a small neural network, trained on simulated HF cards, made this picture out of what was heard. It can be wrong, so check a callsign in the other views.", Cleaned: "Cleaned: each dot is weighed against its neighbours and the other two colours, using only what was heard.", "As received": "As received: every dot on its own." };
 /* Least error means a little soft: fine detail comes out true but faint. This
    strengthens it, and keeps each dot within reach of its neighbours, so that
    edges get no halo. Not for the picture as received: there it is mostly noise. */

@@ -18,13 +18,17 @@ Sending needs CAT (Chrome or Edge), so that the frequency is known, and is only 
 
 ## Network
 
+The network decodes from the sound: it is given how strong 24 tones were at every dot of every colour, not a finished picture. To train it on an NVIDIA card:
+
 ```
-cargo run --release -p postcard-train -- cards --photos PHOTOS --out data/train --count 5000
-cargo run --release -p postcard-train -- cards --photos OTHER_PHOTOS --out data/val --count 100
-cargo run --release -p postcard-train --features cuda -- train --data data/train --val data/val --out models/postcard.net
+./train.sh
 ```
 
-The network in `models/` was trained on photographs of the BSDS500 data set.
+This fetches 5000 photographs (COCO 2017, 0.8 GB), puts callsigns and lettering on them, sends them over simulated HF paths (fading, echoes, noise, static crashes, Morse, other stations, a pumping AGC), receives them with Postcard's own receiver, and trains for 4 hours while new cards replace old ones. At the end it compares the result, `data/postcard.net`, with the network in `models/`. Started again, it goes on from there. `HOURS=12 ./train.sh` trains for longer.
+
+It learns your own band's noise from recordings without a picture on them, as WAV files in a folder: `NOISE=~/band ./train.sh`. The rest is explained in [train.sh](train.sh).
+
+The network in `models/` is still one from before, trained on photographs of the BSDS500 data set, that mends the cleaned picture. Both kinds work in the page.
 
 ## Licence
 

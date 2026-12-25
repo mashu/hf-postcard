@@ -13,7 +13,7 @@ fn main() {
         Event::Sync { ppm, snr, .. } => last = format!("ppm {ppm:.0} snr {snr:.1}"),
         Event::End(Some(card)) => {
             println!("end {} rows {} complete {} offset {:.1} {last}", card.mode.name, card.rows, card.complete, card.offset);
-            let mended = net.as_ref().zip(card.trust.as_ref()).map(|(net, trust)| net.mend(&card.cleaned, &card.received, trust, card.mode.width, card.mode.height));
+            let mended = net.as_ref().zip(card.evidence.as_ref()).map(|(net, evidence)| net.mend(&card.cleaned, &card.received, evidence, card.mode.width, card.mode.height));
             for (name, picture) in [("received", Some(&card.received)), ("cleaned", Some(&card.cleaned)), ("mended", mended.as_ref())] {
                 if let Some(picture) = picture {
                     std::fs::write(format!("{}-{n}-{name}.rgba", args[2]), picture).expect("written");

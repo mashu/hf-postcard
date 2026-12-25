@@ -103,8 +103,8 @@ pub extern "C" fn next() -> u32 {
                 let card = *card;
                 let (w, h) = (card.mode.width, card.mode.height);
                 // The network has learned from cards of this width.
-                let mended = s.mender.as_ref().zip(card.trust.as_ref()).filter(|_| w == 320).map(|(net, trust)| {
-                    let mut out = net.mend(&card.cleaned, &card.received, trust, w, h);
+                let mended = s.mender.as_ref().zip(card.evidence.as_ref()).filter(|_| w == 320).map(|(net, evidence)| {
+                    let mut out = net.mend(&card.cleaned, &card.received, evidence, w, h);
                     out[4 * w * card.rows..].chunks_exact_mut(4).for_each(|dot| dot[..3].fill(0));
                     out
                 });
