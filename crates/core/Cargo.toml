@@ -8,3 +8,7 @@ description = "SSTV over HF: receiver, transmitter and the mending of what arriv
 
 [lints]
 workspace = true
+
+# Another's reading of FLAC, to test ours against.
+[dev-dependencies]
+claxon = "0.4"

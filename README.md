@@ -16,6 +16,18 @@ It opens the page by itself; the hosted page can also use it (choose the radio i
 
 Sending needs CAT (Chrome or Edge), so that the frequency is known, and is only possible within 3 kHz of the IARU Region 1 image frequencies. The radio is keyed by RTS, which drops if the program stops. On a Yaesu FTX-1: *RADIO SETTING → MODE SSB → RPTT SELECT: RTS*, on the Standard port.
 
+**Transmit at your own risk.** No liability is accepted for damage.
+
+## Received cards
+
+Each card is kept in the browser together with the sound it was made from, as FLAC (about 1 MB a minute, 11 to 16 kHz, nothing lost in it that the receiver uses). Open a card to:
+
+- play the sound, or save it with *Save FLAC*;
+- *Decode again*, in another mode or with another network: choose a `.net` file, such as `data/conformer.net` from the training below. The new card is put beside the old one, so that they can be compared;
+- delete it. *Undo* brings it back for ten seconds.
+
+A saved FLAC dropped on the page is decoded again too, now or with a later version. It holds the time and the frequency it was heard at.
+
 ## Network
 
 The network decodes from the sound: it is given how strong 24 tones were at every dot of every colour, not a finished picture. There are two kinds, a U-Net and a Conformer laid over the picture. To train them on an NVIDIA card, on Linux:

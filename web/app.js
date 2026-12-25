@@ -56,7 +56,7 @@ const heard = {
     const views = [["Mended", e.mended], ["Cleaned", e.tidy], ["As received", e.data]].filter(([, d]) => d);
     if (views.length > 1) { both = { w: e.w, h: e.h, at: 0, views: views.map(([n, d]) => [n, new Uint8ClampedArray(d.buffer)]) }; $("look1").hidden = false; swap(0); }
     $("sub").textContent = e.complete ? "Received whole" : `Received in part, ${e.rows} of ${e.h} lines`;
-    const from = { ...runs.get(e.job) }; if (from.radio && cat?.khz) from.khz = cat.khz; if (!from?.demo) store(e, snr, from); else say("That was a simulated card, so it isn't kept. Yours will be.");
+    const from = { ...runs.get(e.job) }; if (from.radio && cat?.khz) from.khz = cat.khz; if (!from.demo) { store(e, snr, from); if (from.time) say(`Kept below, with the cards of ${day(from.time)}.`); } else say("That was a simulated card, so it isn't kept. Yours will be.");
   },
   early() { say("Not enough has been heard yet to find the lines. Try again in a few seconds.", true); },
   progress(e) { if (!picture) $("done").style.setProperty("--at", e.at); },
@@ -326,13 +326,40 @@ let lock = null;
 async function awake(on) { try { if (on && !document.hidden) lock = await navigator.wakeLock.request("screen"); else { await lock?.release(); lock = null; } } catch { /* the screen may sleep */ } }
 document.addEventListener("visibilitychange", () => { if (!document.hidden && live) awake(true); });
 
+/* ---- a card's sound: a FLAC file that says when and where it was heard ---- */
+/* The notes stand in a block after the first one, which is always 38 bytes, in the place of any there were. */
+function noted(flac, notes) {
+  const enc = new TextEncoder(), parts = [enc.encode("hf-postcard"), ...Object.entries(notes).map(([k, v]) => enc.encode(`${k}=${v}`))], size = parts.reduce((n, p) => n + 4 + p.length, 4);
+  const b = new Uint8Array(4 + size), v = new DataView(b.buffer); v.setUint32(0, 0x84000000 + size); let at = 4;
+  parts.forEach((p, i) => { v.setUint32(at, p.length, true); b.set(p, at + 4); at += 4 + p.length; if (!i) { v.setUint32(at, parts.length - 1, true); at += 4; } });
+  const head = flac.slice(0, 42), old = new DataView(flac.buffer, flac.byteOffset); head[4] = 0; for (at = 4; flac[at] < 128;) at += 4 + (old.getUint32(at) & 0xffffff); at += 4 + (old.getUint32(at) & 0xffffff);
+  return new Blob([head, b, flac.subarray(at)], { type: "audio/flac" });
+}
+function notesOf(b) {                              // none, if it is no FLAC file or has none
+  const out = {}, v = new DataView(b.buffer), dec = new TextDecoder(); if (b.length < 42 || dec.decode(b.subarray(0, 4)) !== "fLaC") return out;
+  try {
+    out.rate = v.getUint32(18) >>> 12;
+    for (let at = 4, last = false; !last;) {
+      last = b[at] > 127; const kind = b[at] & 127, size = v.getUint32(at) & 0xffffff; let i = at + 4; at = i + size; if (kind !== 4) continue;
+      out.ours = dec.decode(b.subarray(i + 4, i + 4 + v.getUint32(i, true))) === "hf-postcard"; i += 4 + v.getUint32(i, true); let n = v.getUint32(i, true); i += 4;
+      for (; n-- && i < at; ) { const len = v.getUint32(i, true), t = dec.decode(b.subarray(i + 4, i + 4 + len)), cut = t.indexOf("="); out[t.slice(0, cut).toUpperCase()] = t.slice(cut + 1); i += 4 + len; }
+    }
+  } catch { /* cut short: what was read will do */ }
+  return out;
+}
+/* Any sound file as samples. A FLAC keeps the rate it has, so that nothing is made up between its samples. */
+async function samplesOf(blob) {
+  const b = await blob.arrayBuffer(), notes = notesOf(new Uint8Array(b)), rate = notes.rate >= 8000 && notes.rate <= 96000 ? notes.rate : 48000;
+  const sound = await new OfflineAudioContext(1, 1, rate).decodeAudioData(b), time = Date.parse(/\dT\d/.test(notes.DATE) ? notes.DATE : "");
+  return { samples: sound.getChannelData(0).slice(), rate, khz: Number(notes.KHZ) || null, time: time < Date.now() ? time : null, sound: notes.ours ? blob : null };
+}
+
 /* ---- a recording ---- */
 async function recording(file) {
-  if (!file) return;
-  let samples, rate;
-  try { say("Reading the recording…"); ctx ??= new AudioContext(); const b = await ctx.decodeAudioData(await file.arrayBuffer()); samples = b.getChannelData(0).slice(); rate = b.sampleRate; }
-  catch { return say(`${file.name} couldn't be read as sound.`, true); }
-  opening(file.name); again = null; state("live", "Decoding"); engine.postMessage({ do: "file", samples, rate, job: run }, [samples.buffer]);
+  if (!file) return; if (/\.net$/i.test(file.name)) return bring(file);
+  let heardThen; try { say("Reading the recording…"); heardThen = await samplesOf(file); } catch { return say(`${file.name} couldn't be read as sound.`, true); }
+  const { samples, rate, khz, time, sound } = heardThen;
+  opening(file.name); Object.assign(runs.get(run), { khz, time, sound }); again = null; state("live", "Decoding"); engine.postMessage({ do: "file", samples, rate, job: run }, [samples.buffer]);
 }
 $("open").onclick = () => $("file").click();
 $("file").onchange = () => { recording($("file").files[0]); $("file").value = ""; };
@@ -558,24 +585,30 @@ function kiwi(host, port, secure, khz, side) {
 let db = null, cards = [], shown = null;
 const table = (how) => db?.transaction("cards", how).objectStore("cards");
 { let ask; try { ask = indexedDB.open("postcard", 1); ask.onupgradeneeded = () => ask.result.createObjectStore("cards", { keyPath: "id" }); ask.onsuccess = () => { db = ask.result; const all = table("readonly").getAll(); all.onsuccess = () => { cards = [...cards, ...all.result.reverse()]; album(); }; }; } catch { /* kept until the page closes */ } }
+const freeId = (t) => { while (cards.some((c) => c.id === t) || gone.some((c) => c.id === t)) t++; return t; };
 async function store(e, snr, from) {
   const png = (d) => { const c = document.createElement("canvas"); c.width = e.w; c.height = e.rows; c.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(d), e.w, e.h), 0, 0); return new Promise((r) => c.toBlob(r, "image/png")); };
   const views = []; for (const [name, d] of [["Mended", e.mended], ["Cleaned", e.tidy], ["As received", e.data]]) if (d) views.push({ name, blob: await png(d) });
-  const item = { id: Date.now(), mode: e.mode, w: e.w, h: e.h, rows: e.rows, complete: e.complete, snr, khz: from?.khz ?? null, source: from?.source ?? "", blob: views[0].blob, views };
-  cards.unshift(item); album(true); try { table("readwrite")?.put(item); } catch { say("The card couldn't be kept in this browser. Save it as a PNG.", true); }
+  const whole = from.sound ? new Uint8Array(await from.sound.arrayBuffer()) : e.sound; // a card's own file stays whole, however little of it was used now
+  const id = freeId(from.time ?? Date.now()), item = { id, mode: e.mode, w: e.w, h: e.h, rows: e.rows, complete: e.complete, snr, khz: from.khz ?? null, source: from.source ?? "", blob: views[0].blob, views, again: from.again, net: e.mended ? from.net : undefined };
+  item.sound = noted(whole, { TITLE: `SSTV ${e.mode}${item.khz ? `, ${item.khz} kHz` : ""}`, DATE: new Date(id).toISOString(), MODE: e.mode, ...(item.khz ? { KHZ: item.khz } : {}), COMMENT: "What hf-postcard heard of this card. Drop it on the page to decode it again." });
+  cards.push(item); cards.sort((a, b) => b.id - a.id); album(item); const lost = () => say("There is no more room for cards in this browser. Save this one as PNG and FLAC, or delete others.", true);
+  try { const t = table("readwrite"); if (t) { t.put(item); t.transaction.onabort = lost; } } catch { lost(); } return item;
 }
 const when = (id) => new Date(id).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
-const about = (c) => [when(c.id), c.khz && `${c.khz} kHz`, c.complete ? "" : `${c.rows} of ${c.h} lines`].filter(Boolean).join(", ");
+const day = (id) => new Date(id).toLocaleDateString(undefined, { dateStyle: "medium" });
+const about = (c) => [when(c.id), c.khz && `${c.khz} kHz`, c.complete ? "" : `${c.rows} of ${c.h} lines`, c.again && `decoded again${day(c.again) === day(c.id) ? "" : ` on ${day(c.again)}`}${c.net ? ` with ${c.net}` : ""}`].filter(Boolean).join(", ");
+const room = () => { const n = cards.reduce((n, c) => n + (c.sound?.size ?? 0) + viewsOf(c).reduce((n, v) => n + v.blob.size, 0), 0) / 1e6; return n < 0.95 ? "" : `, ${Math.round(n)} MB with their sound`; };
 let picking = null;                                // the cards ticked, while several are being chosen
 function album(fresh) {
   if (!cards.length) picking = null;
-  $("none").hidden = cards.length > 0; $("count").textContent = cards.length ? `${cards.length} kept in this browser` : "";
+  $("none").hidden = cards.length > 0; $("count").textContent = cards.length ? `${cards.length} kept in this browser${room()}` : "";
   $("pickcards").hidden = !cards.length || !!picking; $("picktools").hidden = !picking;
   if (picking) { $("pickdrop").textContent = picking.size ? `Delete ${picking.size}` : "Delete"; $("pickdrop").disabled = !picking.size; $("pickall").textContent = picking.size === cards.length ? "Select none" : "Select all"; }
   for (const i of $("album").querySelectorAll("img")) URL.revokeObjectURL(i.src);
   $("album").replaceChildren(...cards.map((c, n) => {
     const box = document.createElement("div"), b = document.createElement("button"), i = new Image(), m = document.createElement("b"), t = document.createElement("span"), x = document.createElement("button");
-    box.className = "got" + (fresh && !n ? " new" : "") + (picking?.has(c) ? " ticked" : ""); b.className = "face"; i.src = URL.createObjectURL(c.blob); i.alt = ""; m.textContent = c.mode; t.textContent = about(c); b.append(i, m, t);
+    box.className = "got" + (fresh === c ? " new" : "") + (picking?.has(c) ? " ticked" : ""); b.className = "face"; i.src = URL.createObjectURL(c.blob); i.alt = ""; m.textContent = c.mode; t.textContent = about(c); b.append(i, m, t);
     if (picking) { b.setAttribute("aria-pressed", picking.has(c)); b.onclick = () => { if (!picking.delete(c)) picking.add(c); album(); $("album").children[n]?.querySelector(".face").focus(); }; }
     else { b.onclick = () => show(c); x.className = "bin"; x.title = "Delete this card"; x.setAttribute("aria-label", `Delete the ${c.mode} card of ${when(c.id)}`); x.innerHTML = BIN; x.onclick = () => discard([c]); }
     box.append(b, ...(picking ? [] : [x])); return box;
@@ -605,8 +638,52 @@ async function look2(n) {
   const im = await createImageBitmap(v[view].blob); if (of !== shown) return; big.width = im.width; big.height = im.height; bigPen.drawImage(im, 0, 0); bigRaw = bigPen.getImageData(0, 0, im.width, im.height); drawBig();
 }
 $("bigswap").onclick = () => look2(view + 1);
-function show(c) { shown = c; $("bigswap").hidden = viewsOf(c).length < 2; look2(0); $("bigmode").textContent = c.mode; $("bigtext").textContent = `${about(c)}, from ${c.source}`; $("big").showModal(); }
+function show(c) {
+  shown = c; $("bigswap").hidden = viewsOf(c).length < 2; look2(0); $("bigmode").textContent = c.mode; $("bigtext").textContent = `${about(c)}, from ${c.source}`;
+  quiet(); $("tape").hidden = !c.sound; tapeSay(c.sound ? "" : "This card was kept before the page saved the sound too."); if (c.sound) $("play").src = URL.createObjectURL(c.sound); if (!$("big").open) $("big").showModal();
+}
+function quiet() { const p = $("play"); p.pause(); if (p.src) { URL.revokeObjectURL(p.src); p.removeAttribute("src"); p.load(); } }
+$("big").onclose = quiet;
 $("shut").onclick = () => $("big").close(); $("big").onclick = (e) => { if (e.target === $("big")) $("big").close(); };
-$("save").onclick = async () => { const a = document.createElement("a"), d = new Date(shown.id).toISOString().slice(0, 16).replace(/[-:]/g, "").replace("T", "-"); a.href = URL.createObjectURL(await new Promise((f) => big.toBlob(f, "image/png"))); a.download = `sstv-${d}Z-${shown.mode.replace(/ /g, "")}${{ "As received": "-received", Cleaned: "-cleaned" }[viewsOf(shown)[view].name] ?? ""}.png`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 9000); };
+const fileName = (c) => `sstv-${new Date(c.id).toISOString().slice(0, 16).replace(/[-:]/g, "").replace("T", "-")}Z-${c.mode.replace(/ /g, "")}`;
+function save(blob, name) { const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 9000); }
+$("save").onclick = async () => save(await new Promise((f) => big.toBlob(f, "image/png")), `${fileName(shown)}${{ "As received": "-received", Cleaned: "-cleaned" }[viewsOf(shown)[view].name] ?? ""}.png`);
+$("flac").onclick = () => save(shown.sound, `${fileName(shown)}.flac`);
 $("drop").onclick = () => { $("big").close(); discard([shown]); };
+
+/* ---- decoding a card's sound again: with today's receiver, another mode or another network ---- */
+const tapeSay = (text, problem = false) => { $("tapesays").textContent = text; $("tapesays").classList.toggle("problem", problem); };
+for (const g of $("modes").querySelectorAll("optgroup")) $("asmode").append(g.cloneNode(true));
+const nets = [];                                   // networks brought as files, for as long as the page is open
+async function bring(file) {
+  nets.push({ name: file.name, bytes: new Uint8Array(await file.arrayBuffer()) }); $("asnet").add(new Option(file.name, nets.length - 1), $("asnet").options.length - 1); $("asnet").value = nets.length - 1;
+  if (!$("big").open) say(`${file.name} is ready. Open a card and press Decode again to try it.`);
+}
+$("asnet").onchange = () => { if ($("asnet").value === "file") { $("asnet").value = ""; $("netfile").click(); } };
+$("netfile").onchange = () => { if ($("netfile").files[0]) bring($("netfile").files[0]); $("netfile").value = ""; };
+/* On a thread of its own, so that the radio is still listened to. The new
+   card stands beside the old one: which is better is for the eye to say. */
+async function decodeAgain(c, mode, given, tell) {
+  const { samples, rate } = await samplesOf(c.sound), was = Object.values(MODES).find((m) => m.name === c.mode)?.id ?? "", w = new Worker(new URL("worker.js", import.meta.url), { type: "module" }); let snr = 0, card = null;
+  try {
+    return await new Promise((done, no) => {
+      w.onerror = (e) => no(new Error(e.message || "The decoder stopped.")); w.onmessage = async ({ data: e }) => {
+        if (e.type === "ready") { if (given) w.postMessage({ do: "network", bytes: given.bytes }); if (mode) w.postMessage({ do: "choose", id: mode }); w.postMessage({ do: "file", samples, rate, job: 1, sure: !mode || mode === was ? was : "" }, [samples.buffer]); }
+        else if (e.type === "failed") no(new Error(e.why)); else if (e.type === "nonet") no(new Error(`${given.name} isn't a network that this page can use.`));
+        else if (e.type === "progress") tell(e.at); else if (e.type === "sync") snr = e.snr;
+        // Of more than one card in it, the first is the one: the others are its echo in the noise.
+        else if (e.type === "end" && e.data) card ??= store(e, snr, { source: c.source, khz: c.khz, time: c.id, sound: c.sound, again: Date.now(), net: given?.name });
+        else if (e.type === "done") done(await card);
+      };
+    });
+  } finally { w.terminate(); }
+}
+$("again").onclick = async () => {
+  const c = shown, given = nets[$("asnet").value], here = () => shown === c && $("big").open, tell = (t, problem) => { if (here()) tapeSay(t, problem); }; $("again").disabled = true; tell("Decoding…");
+  try {
+    const card = await decodeAgain(c, $("asmode").value, given, (at) => tell(at < 1 ? `Decoding… ${Math.round(100 * at)}%` : "Cleaning the picture…"));
+    if (!card) tell("No picture was found in the sound with these settings.", true); else if (here()) { show(card); tapeSay(`This is the new one. The card from before is kept beside it.${given && !card.net ? ` ${given.name} had no part in it: networks mend only modes that send red, green and blue, such as Scottie and Martin.` : ""}`); }
+  } catch (e) { tell(e.message, true); $("asnet").value = ""; }
+  $("again").disabled = false;
+};
 askStation(); words("cq");

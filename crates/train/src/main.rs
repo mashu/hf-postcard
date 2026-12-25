@@ -482,7 +482,8 @@ mod tests {
                 net = after;
                 off.push(loss.into_scalar::<f32>());
             }
-            assert!(off[79] < 0.4 * off[0], "{kind:?}: from {} to {}", off[0], off[79]);
+            // From other random weights each time: 0.2 to 0.45 is what comes out, and about 1 if nothing is learned.
+            assert!(off[79] < 0.65 * off[0], "{kind:?}: from {} to {}", off[0], off[79]);
             for (layer, (a, b)) in before.iter().zip(net.weights()).enumerate() {
                 let moved = a.iter().zip(&b).map(|(a, b)| (a - b).abs()).sum::<f32>() / a.len() as f32;
                 assert!(moved > 1e-4, "{kind:?}: layer {layer} moved by {moved}");
