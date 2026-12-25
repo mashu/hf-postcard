@@ -1,22 +1,27 @@
-//! The network that decodes: a small U-Net with one block of attention at its
-//! narrowest, behind two layers that hear.
+//! The network that decodes: two layers that hear, a body that has the picture
+//! at large in view, and four layers for what is fine.
 //!
 //! It is given what the sound said at every dot of every colour (how strong 24
 //! tones were, see hear.rs in the core) and how long a dot lasts; beside that
 //! the card as cleaned, as received, and how far each dot can be trusted. The
-//! U-Net sees that at half the size, which is cheap, and has the picture at
-//! large in view; four layers after it work at full size, for what is fine.
-//! Both say what to add to the cleaned card, at the start nothing.
+//! body sees that at half the size, which is cheap; four layers after it work at
+//! full size. Both say what to add to the cleaned card, at the start nothing.
+//!
+//! There are two bodies to choose from: a small U-Net with one block of
+//! attention at its narrowest, and a Conformer as it is used for speech, laid
+//! over a picture: attention along the rows and along the columns, and
+//! convolutions between.
 //!
 //! The page runs it in plain Rust (mend.rs in the core): what is changed here
 //! must be changed there.
 
 use burn::module::{Module, Param};
-use burn::tensor::activation::{relu, softmax};
+use burn::tensor::activation::{relu, sigmoid, silu, softmax};
 use burn::tensor::module::conv2d;
 use burn::tensor::ops::ConvOptions;
-use burn::tensor::{Device, Distribution, Tensor, TensorData};
+use burn::tensor::{Device, Distribution, Int, Tensor, TensorData};
 use postcard_core::hear::EARS;
+use postcard_core::mend::{REACH, TURN};
 
 /// The card as cleaned, as received, and the trust, in three colours.
 pub const PLANES: usize = 9;
@@ -40,12 +45,22 @@ impl Weights {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind { UNet, Conformer }
+
+fn numbers<const D: usize>(t: &Param<Tensor<D>>) -> Vec<f32> {
+    t.val().into_data().convert::<f32>().try_into_vec::<f32>().unwrap_or_default()
+}
+
 /// How many planes each layer makes: more learn more, and take the page longer.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Widths {
+    pub kind: Kind,
     /// The two layers that hear, dot by dot.
     pub ears: [usize; 2],
-    /// The U-Net, from the outside in; the first must divide by 4.
+    /// The U-Net, from the outside in; or the Conformer's outer and inner width,
+    /// its blocks, and the heads of its attention. The first must divide by 4,
+    /// the Conformer's second by twice its heads.
     pub net: [usize; 4],
     /// The layers that work at full size.
     pub fine: usize,
@@ -72,6 +87,7 @@ impl Conv {
         let options = ConvOptions::new([self.stride; 2], [self.size / 2; 2], [1, 1], 1);
         conv2d(x, self.w.val(), Some(self.b.val()), options)
     }
+    fn weights(&self, out: &mut Vec<Vec<f32>>) { out.extend([numbers(&self.w), numbers(&self.b)]); }
 }
 
 /// Two convolutions beside a way past them.
@@ -88,6 +104,7 @@ impl Block {
     fn forward(&self, x: Tensor<4>) -> Tensor<4> {
         x.clone() + self.two.forward(relu(self.one.forward(relu(x))))
     }
+    fn weights(&self, out: &mut Vec<Vec<f32>>) { self.one.weights(out); self.two.weights(out); }
 }
 
 /// Every place looks at every other: what the sky is like where it was heard
@@ -151,9 +168,7 @@ pub struct Heard {
 }
 
 #[derive(Module, Debug)]
-pub struct Net {
-    ear: Conv,
-    sense: Conv,
+pub struct UNet {
     first: Conv,
     r0: Block,
     d1: Conv,
@@ -170,21 +185,12 @@ pub struct Net {
     s1: Block,
     u0: Conv,
     s0: Block,
-    last: Conv,
-    f1: Conv,
-    f2: Conv,
-    f3: Conv,
-    f4: Conv,
 }
 
-impl Net {
-    pub fn new(widths: Widths, mut weights: Weights, device: &Device) -> Self {
-        let Widths { ears: [one, two], net: [a, b, c, d], fine } = widths;
-        let g = &mut weights;
+impl UNet {
+    fn new(from: usize, [a, b, c, d]: [usize; 4], g: &mut Weights, device: &Device) -> Self {
         Self {
-            ear: Conv::sized(1, EARS + 1, one, 1, 1.0, g, device),
-            sense: Conv::sized(1, one, two, 1, 1.0, g, device),
-            first: Conv::new(12 * two + 4 * PLANES, a, 1, 1.0, g, device),
+            first: Conv::new(from, a, 1, 1.0, g, device),
             r0: Block::new(a, g, device),
             d1: Conv::new(a, b, 2, 1.0, g, device),
             r1: Block::new(b, g, device),
@@ -200,6 +206,292 @@ impl Net {
             s1: Block::new(b, g, device),
             u0: Conv::new(b, a, 1, 1.0, g, device),
             s0: Block::new(a, g, device),
+        }
+    }
+    fn forward(&self, x: Tensor<4>) -> Tensor<4> {
+        let x0 = self.r0.forward(self.first.forward(x));
+        let x1 = self.r1.forward(self.d1.forward(relu(x0.clone())));
+        let x2 = self.r2.forward(self.d2.forward(relu(x1.clone())));
+        let x3 = self.s3.forward(self.look.forward(self.r3.forward(self.d3.forward(relu(x2.clone())))));
+        let y2 = self.s2.forward(self.u2.forward(larger(relu(x3))) + x2);
+        let y1 = self.s1.forward(self.u1.forward(larger(relu(y2))) + x1);
+        relu(self.s0.forward(self.u0.forward(larger(relu(y1))) + x0))
+    }
+    fn weights(&self, out: &mut Vec<Vec<f32>>) {
+        self.first.weights(out);
+        self.r0.weights(out);
+        self.d1.weights(out);
+        self.r1.weights(out);
+        self.d2.weights(out);
+        self.r2.weights(out);
+        self.d3.weights(out);
+        self.r3.weights(out);
+        out.extend([&self.look.q, &self.look.k, &self.look.v, &self.look.o].map(numbers));
+        self.s3.weights(out);
+        self.u2.weights(out);
+        self.s2.weights(out);
+        self.u1.weights(out);
+        self.s1.weights(out);
+        self.u0.weights(out);
+        self.s0.weights(out);
+    }
+}
+
+/// Every place on its own, `[cards, places, planes]`: each new plane is a sum of the old ones.
+#[derive(Module, Debug)]
+pub struct Mix {
+    w: Param<Tensor<2>>,
+    b: Param<Tensor<1>>,
+}
+impl Mix {
+    fn new(from: usize, to: usize, g: &mut Weights, device: &Device) -> Self {
+        Self { w: g.take([from, to], (1.0 / (3 * from) as f64).sqrt(), device), b: g.take([to], 0.0, device) }
+    }
+    fn forward(&self, x: Tensor<3>) -> Tensor<3> { x.matmul(self.w.val().unsqueeze::<3>()) + self.b.val().unsqueeze::<3>() }
+    fn weights(&self, out: &mut Vec<Vec<f32>>) { out.extend([numbers(&self.w), numbers(&self.b)]); }
+}
+
+/// Brings the planes of every place to a mean of nought and a spread of one, and from there to what it has learned.
+#[derive(Module, Debug)]
+pub struct Even {
+    /// How much more than one.
+    spread: Param<Tensor<1>>,
+    mean: Param<Tensor<1>>,
+}
+impl Even {
+    fn new(width: usize, g: &mut Weights, device: &Device) -> Self { Self { spread: g.take([width], 0.0, device), mean: g.take([width], 0.0, device) } }
+    fn forward(&self, x: Tensor<3>) -> Tensor<3> {
+        let x = x.clone() - x.mean_dim(2);
+        let spread = (x.clone().powi_scalar(2).mean_dim(2) + 1e-5).sqrt();
+        x / spread * (self.spread.val().unsqueeze::<3>() + 1.0) + self.mean.val().unsqueeze::<3>()
+    }
+    fn weights(&self, out: &mut Vec<Vec<f32>>) { out.extend([numbers(&self.spread), numbers(&self.mean)]); }
+}
+
+/// Every place thinks for itself.
+#[derive(Module, Debug)]
+pub struct Think {
+    even: Even,
+    wide: Mix,
+    back: Mix,
+}
+impl Think {
+    fn new(d: usize, g: &mut Weights, device: &Device) -> Self { Self { even: Even::new(d, g, device), wide: Mix::new(d, 2 * d, g, device), back: Mix::new(2 * d, d, g, device) } }
+    fn forward(&self, x: Tensor<3>) -> Tensor<3> { self.back.forward(silu(self.wide.forward(self.even.forward(x)))) }
+    fn weights(&self, out: &mut Vec<Vec<f32>>) { self.even.weights(out); self.wide.weights(out); self.back.weights(out); }
+}
+
+/// What a line of places needs: the turns by which attention tells where they
+/// are, and which weight of a filter joins each two of them.
+struct Line {
+    cos: Tensor<4>,
+    sin: Tensor<4>,
+    joins: Tensor<1, Int>,
+}
+impl Line {
+    fn new(long: usize, part: usize, reach: usize, device: &Device) -> Self {
+        let half = part / 2;
+        let turns: Vec<f32> = (0..long * half).map(|i| (i / half) as f32 * TURN.powf(-((i % half) as f32) / half as f32)).collect();
+        let make = |f: fn(f32) -> f32| Tensor::from_data(TensorData::new(turns.iter().map(|&t| f(t)).collect::<Vec<f32>>(), [1, 1, long, half]), device);
+        // From place i to place o; the last weight, one too many, is nought.
+        let joins: Vec<i32> = (0..long * long).map(|at| { let k = (at / long + reach) as i32 - (at % long) as i32; if (0..=2 * reach as i32).contains(&k) { k } else { 2 * reach as i32 + 1 } }).collect();
+        Self { cos: make(f32::cos), sin: make(f32::sin), joins: Tensor::from_data(TensorData::new(joins, [long * long]), device) }
+    }
+    /// Turns what belongs to a place by where it is: how well two match then depends on how far apart they are.
+    fn turn(&self, x: Tensor<4>) -> Tensor<4> {
+        let half = x.dims()[3] / 2;
+        let (a, b) = (x.clone().narrow(3, 0, half), x.narrow(3, half, half));
+        Tensor::cat(vec![a.clone() * self.cos.clone() - b.clone() * self.sin.clone(), a * self.sin.clone() + b * self.cos.clone()], 3)
+    }
+    /// A filter for each plane, `[planes, 2 * reach + 1]`, along lines of `[planes, lines, places]`.
+    /// As a product of matrices: gradients of a convolution in groups are made
+    /// group by group, which takes a graphics card very long.
+    fn filter(&self, x: Tensor<3>, w: Tensor<2>) -> Tensor<3> {
+        let ([d, _, long], device) = (x.dims(), x.device());
+        let w = Tensor::cat(vec![w, Tensor::zeros([d, 1], &device)], 1);
+        x.matmul(w.select(1, self.joins.clone()).reshape([d, long, long]))
+    }
+}
+
+/// Every place looks at every other in its row, or in its column.
+#[derive(Module, Debug)]
+pub struct Along {
+    even: Even,
+    ask: Mix,
+    tell: Mix,
+    heads: usize,
+    down: bool,
+}
+impl Along {
+    fn new(d: usize, heads: usize, down: bool, g: &mut Weights, device: &Device) -> Self {
+        Self { even: Even::new(d, g, device), ask: Mix::new(d, 3 * d, g, device), tell: Mix::new(d, d, g, device), heads, down }
+    }
+    fn forward(&self, x: Tensor<3>, h: usize, w: usize, line: &Line) -> Tensor<3> {
+        let ([n, _, d], heads) = (x.dims(), self.heads);
+        let (lines, long, part) = if self.down { (w, h, d / heads) } else { (h, w, d / heads) };
+        let asked = self.ask.forward(self.even.forward(x)).reshape([n, h, w, 3 * d]);
+        let asked = if self.down { asked.swap_dims(1, 2) } else { asked };
+        let one = |i: usize| asked.clone().narrow(3, i * d, d).reshape([n * lines, long, heads, part]).swap_dims(1, 2);
+        let (q, k, v) = (line.turn(one(0)), line.turn(one(1)), one(2));
+        let seen = softmax(q.matmul(k.swap_dims(2, 3)) / (part as f32).sqrt(), 3).matmul(v);
+        let seen = seen.swap_dims(1, 2).reshape([n, lines, long, d]);
+        let seen = if self.down { seen.swap_dims(1, 2) } else { seen };
+        self.tell.forward(seen.reshape([n, h * w, d]))
+    }
+    fn weights(&self, out: &mut Vec<Vec<f32>>) { self.even.weights(out); self.ask.weights(out); self.tell.weights(out); }
+}
+
+/// A gate, and for each plane a filter along the rows and one down the columns.
+#[derive(Module, Debug)]
+pub struct Near {
+    even: Even,
+    gate: Mix,
+    across: Param<Tensor<2>>,
+    down: Param<Tensor<2>>,
+    b: Param<Tensor<1>>,
+    again: Even,
+    back: Mix,
+}
+impl Near {
+    fn new(d: usize, g: &mut Weights, device: &Device) -> Self {
+        let filter = |g: &mut Weights, reach: usize| g.take([d, 2 * reach + 1], (1.0 / (3 * (2 * reach + 1)) as f64).sqrt(), device);
+        Self {
+            even: Even::new(d, g, device),
+            gate: Mix::new(d, 2 * d, g, device),
+            across: filter(g, REACH[0]),
+            down: filter(g, REACH[1]),
+            b: g.take([d], 0.0, device),
+            again: Even::new(d, g, device),
+            back: Mix::new(d, d, g, device),
+        }
+    }
+    fn forward(&self, x: Tensor<3>, h: usize, w: usize, [rows, columns]: &[Line; 2]) -> Tensor<3> {
+        let [n, _, d] = x.dims();
+        let y = self.gate.forward(self.even.forward(x));
+        let y = y.clone().narrow(2, 0, d) * sigmoid(y.narrow(2, d, d));
+        let y = rows.filter(y.reshape([n, h, w, d]).permute([3, 0, 1, 2]).reshape([d, n * h, w]), self.across.val());
+        let y = columns.filter(y.reshape([d, n, h, w]).swap_dims(2, 3).reshape([d, n * w, h]), self.down.val());
+        let y = y.reshape([d, n, w, h]).permute([1, 3, 2, 0]).reshape([n, h * w, d]) + self.b.val().unsqueeze::<3>();
+        self.back.forward(silu(self.again.forward(y)))
+    }
+    fn weights(&self, out: &mut Vec<Vec<f32>>) {
+        self.even.weights(out);
+        self.gate.weights(out);
+        out.extend([numbers(&self.across), numbers(&self.down), numbers(&self.b)]);
+        self.again.weights(out);
+        self.back.weights(out);
+    }
+}
+
+/// One block of a Conformer.
+#[derive(Module, Debug)]
+pub struct Round {
+    before: Think,
+    rows: Along,
+    columns: Along,
+    near: Near,
+    after: Think,
+}
+impl Round {
+    fn new(d: usize, heads: usize, g: &mut Weights, device: &Device) -> Self {
+        Self {
+            before: Think::new(d, g, device),
+            rows: Along::new(d, heads, false, g, device),
+            columns: Along::new(d, heads, true, g, device),
+            near: Near::new(d, g, device),
+            after: Think::new(d, g, device),
+        }
+    }
+    fn forward(&self, x: Tensor<3>, h: usize, w: usize, lines: &[Line; 2]) -> Tensor<3> {
+        let x = x.clone() + self.before.forward(x) * 0.5;
+        let x = x.clone() + self.rows.forward(x, h, w, &lines[0]);
+        let x = x.clone() + self.columns.forward(x, h, w, &lines[1]);
+        let x = x.clone() + self.near.forward(x, h, w, lines);
+        x.clone() + self.after.forward(x) * 0.5
+    }
+    fn weights(&self, out: &mut Vec<Vec<f32>>) {
+        self.before.weights(out);
+        self.rows.weights(out);
+        self.columns.weights(out);
+        self.near.weights(out);
+        self.after.weights(out);
+    }
+}
+
+/// Its blocks work at a quarter of the card's size, between layers at half of it.
+#[derive(Module, Debug)]
+pub struct Conformer {
+    first: Conv,
+    r0: Block,
+    down: Conv,
+    rounds: Vec<Round>,
+    even: Even,
+    up: Conv,
+    s0: Block,
+    part: usize,
+}
+impl Conformer {
+    fn new(from: usize, [a, d, blocks, heads]: [usize; 4], g: &mut Weights, device: &Device) -> Self {
+        Self {
+            first: Conv::new(from, a, 1, 1.0, g, device),
+            r0: Block::new(a, g, device),
+            down: Conv::new(a, d, 2, 1.0, g, device),
+            rounds: (0..blocks).map(|_| Round::new(d, heads, g, device)).collect(),
+            even: Even::new(d, g, device),
+            up: Conv::new(d, a, 1, 1.0, g, device),
+            s0: Block::new(a, g, device),
+            part: d / heads,
+        }
+    }
+    fn forward(&self, x: Tensor<4>) -> Tensor<4> {
+        let x0 = self.r0.forward(self.first.forward(x));
+        let y = self.down.forward(relu(x0.clone()));
+        let ([n, d, h, w], device) = (y.dims(), y.device());
+        let lines = [Line::new(w, self.part, REACH[0], &device), Line::new(h, self.part, REACH[1], &device)];
+        let y = self.rounds.iter().fold(y.reshape([n, d, h * w]).swap_dims(1, 2), |y, round| round.forward(y, h, w, &lines));
+        let y = self.even.forward(y).swap_dims(1, 2).reshape([n, d, h, w]);
+        relu(self.s0.forward(self.up.forward(larger(y)) + x0))
+    }
+    fn weights(&self, out: &mut Vec<Vec<f32>>) {
+        self.first.weights(out);
+        self.r0.weights(out);
+        self.down.weights(out);
+        self.rounds.iter().for_each(|r| r.weights(out));
+        self.even.weights(out);
+        self.up.weights(out);
+        self.s0.weights(out);
+    }
+}
+
+#[derive(Module, Debug)]
+pub enum Body {
+    UNet(UNet),
+    Conformer(Conformer),
+}
+
+#[derive(Module, Debug)]
+pub struct Net {
+    ear: Conv,
+    sense: Conv,
+    body: Body,
+    last: Conv,
+    f1: Conv,
+    f2: Conv,
+    f3: Conv,
+    f4: Conv,
+}
+
+impl Net {
+    pub fn new(widths: Widths, mut weights: Weights, device: &Device) -> Self {
+        let Widths { kind, ears: [one, two], net, fine } = widths;
+        let (g, a) = (&mut weights, net[0]);
+        Self {
+            ear: Conv::sized(1, EARS + 1, one, 1, 1.0, g, device),
+            sense: Conv::sized(1, one, two, 1, 1.0, g, device),
+            body: match kind {
+                Kind::UNet => Body::UNet(UNet::new(12 * two + 4 * PLANES, net, g, device)),
+                Kind::Conformer => Body::Conformer(Conformer::new(12 * two + 4 * PLANES, net, g, device)),
+            },
             last: Conv::new(a, 12, 1, 0.0, g, device),
             f1: Conv::new(3 * two + PLANES + a / 4, fine, 1, 1.0, g, device),
             f2: Conv::new(fine, fine, 1, 1.0, g, device),
@@ -218,14 +510,7 @@ impl Net {
         let [_, c, ..] = x.dims();
         let all = Tensor::cat(vec![x.reshape([n, 3 * c, h, w]), pictures], 1);
         let x = folded(all.clone());
-        let x0 = self.r0.forward(self.first.forward(x));
-        let x1 = self.r1.forward(self.d1.forward(relu(x0.clone())));
-        let x2 = self.r2.forward(self.d2.forward(relu(x1.clone())));
-        let x3 = self.s3.forward(self.look.forward(self.r3.forward(self.d3.forward(relu(x2.clone())))));
-        let y2 = self.s2.forward(self.u2.forward(larger(relu(x3))) + x2);
-        let y1 = self.s1.forward(self.u1.forward(larger(relu(y2))) + x1);
-        let y0 = self.s0.forward(self.u0.forward(larger(relu(y1))) + x0);
-        let y = relu(y0);
+        let y = match &self.body { Body::UNet(body) => body.forward(x), Body::Conformer(body) => body.forward(x) };
         let large = unfolded(self.last.forward(y.clone()));
         let f = relu(self.f1.forward(Tensor::cat(vec![all, unfolded(y)], 1)));
         let f = relu(self.f3.forward(relu(self.f2.forward(f))));
@@ -234,32 +519,12 @@ impl Net {
 
     /// All weights, in the order in which `new` takes them.
     pub fn weights(&self) -> Vec<Vec<f32>> {
-        fn numbers<const D: usize>(t: &Param<Tensor<D>>) -> Vec<f32> {
-            t.val().into_data().convert::<f32>().try_into_vec::<f32>().unwrap_or_default()
-        }
-        let conv = |c: &Conv, out: &mut Vec<Vec<f32>>| out.extend([numbers(&c.w), numbers(&c.b)]);
-        let block = |b: &Block, out: &mut Vec<Vec<f32>>| { conv(&b.one, out); conv(&b.two, out); };
         let mut out = Vec::new();
-        conv(&self.ear, &mut out);
-        conv(&self.sense, &mut out);
-        conv(&self.first, &mut out);
-        block(&self.r0, &mut out);
-        conv(&self.d1, &mut out);
-        block(&self.r1, &mut out);
-        conv(&self.d2, &mut out);
-        block(&self.r2, &mut out);
-        conv(&self.d3, &mut out);
-        block(&self.r3, &mut out);
-        out.extend([&self.look.q, &self.look.k, &self.look.v, &self.look.o].map(numbers));
-        block(&self.s3, &mut out);
-        conv(&self.u2, &mut out);
-        block(&self.s2, &mut out);
-        conv(&self.u1, &mut out);
-        block(&self.s1, &mut out);
-        conv(&self.u0, &mut out);
-        block(&self.s0, &mut out);
+        self.ear.weights(&mut out);
+        self.sense.weights(&mut out);
+        match &self.body { Body::UNet(body) => body.weights(&mut out), Body::Conformer(body) => body.weights(&mut out) }
         for c in [&self.last, &self.f1, &self.f2, &self.f3, &self.f4] {
-            conv(c, &mut out);
+            c.weights(&mut out);
         }
         out
     }

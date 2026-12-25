@@ -6,7 +6,7 @@ use std::path::Path;
 use postcard_core::hear::EARS;
 
 use crate::Rng;
-use crate::net::{PLANES, Widths};
+use crate::net::{Kind, PLANES, Widths};
 
 fn half(x: f32) -> u16 {
     let bits = x.to_bits();
@@ -30,7 +30,8 @@ fn whole(h: u16) -> f32 {
 
 pub fn save(path: &Path, widths: Widths, said: &str, weights: &[Vec<f32>]) -> Result<(), String> {
     let sizes: Vec<String> = weights.iter().map(|w| w.len().to_string()).collect();
-    let mut bytes = format!("{{\"postcard_net\":2,\"ears\":{:?},\"fine\":{},\"widths\":{:?},\"sharp\":{:?},\"sizes\":[{}],\"note\":\"{said}\"}}\n", widths.ears, widths.fine, widths.net, crate::net::SHARP, sizes.join(",")).into_bytes();
+    let version = match widths.kind { Kind::UNet => 2, Kind::Conformer => 3 };
+    let mut bytes = format!("{{\"postcard_net\":{version},\"ears\":{:?},\"fine\":{},\"widths\":{:?},\"sharp\":{:?},\"sizes\":[{}],\"note\":\"{said}\"}}\n", widths.ears, widths.fine, widths.net, crate::net::SHARP, sizes.join(",")).into_bytes();
     for w in weights.iter().flatten() { bytes.extend(half(*w).to_le_bytes()); }
     // Written beside and moved over, so that a stop in between loses nothing.
     let new = path.with_extension("new");
@@ -40,7 +41,7 @@ pub fn save(path: &Path, widths: Widths, said: &str, weights: &[Vec<f32>]) -> Re
 /// A network from before had only the pictures to go by, at half their size. It
 /// is given ears and the layers for what is fine, but nothing that listens to
 /// them yet: it starts out as good as it was.
-fn add_to(mut weights: Vec<Vec<f32>>, Widths { ears: [one, two], net, fine }: Widths) -> Vec<Vec<f32>> {
+fn add_to(mut weights: Vec<Vec<f32>>, Widths { ears: [one, two], net, fine, .. }: Widths) -> Vec<Vec<f32>> {
     let mut rng = Rng(1);
     let mut fresh = |from: usize, to: usize| -> Vec<f32> { (0..from * to).map(|_| (rng.normal() * (2.0 / from as f64).sqrt()) as f32).collect() };
     let mut all = vec![fresh(EARS + 1, one), vec![0.0; one], fresh(one, two), vec![0.0; two]];
@@ -64,9 +65,10 @@ pub fn load(path: &Path, new: Widths) -> Result<(Widths, Vec<Vec<f32>>), String>
     let net = list("widths")?.try_into().map_err(|_| "four widths were expected")?;
     let mut rest = bytes[end + 1..].chunks_exact(2).map(|b| whole(u16::from_le_bytes([b[0], b[1]])));
     let weights: Vec<Vec<f32>> = list("sizes")?.into_iter().map(|n| rest.by_ref().take(n).collect()).collect();
-    if !head.contains("\"ears\":") { return Ok((Widths { net, ..new }, add_to(weights, Widths { net, ..new }))); }
+    if !head.contains("\"ears\":") { let widths = Widths { kind: Kind::UNet, net, ..new }; return Ok((widths, add_to(weights, widths))); }
     let fine = head.split("\"fine\":").nth(1).and_then(|rest| rest.split(',').next()?.parse().ok()).ok_or("a broken file")?;
-    Ok((Widths { ears: list("ears")?.try_into().map_err(|_| "two widths of ears were expected")?, net, fine }, weights))
+    let kind = if head.contains("\"postcard_net\":3") { Kind::Conformer } else { Kind::UNet };
+    Ok((Widths { kind, ears: list("ears")?.try_into().map_err(|_| "two widths of ears were expected")?, net, fine }, weights))
 }
 
 #[cfg(test)]

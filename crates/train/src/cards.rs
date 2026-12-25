@@ -382,7 +382,7 @@ pub fn make(order: &Order) -> Result<(), String> {
                 // One of another size is from another version.
                 if i < count && file.metadata().is_ok_and(|m| m.len() == SIZE as u64) { continue; }
                 // New ones for old must be new, also when this is started again.
-                let seed = if i < count { seed } else { seed.wrapping_add(started) };
+                let seed = if i < count { seed } else { seed.wrapping_add(started).wrapping_add(u64::from(std::process::id()) << 32) };
                 let mut r = Rng(seed.wrapping_mul(0x9E37_79B9).wrapping_add(i as u64).wrapping_mul(0xD134_2543_DE82_EF95));
                 let Some(sent) = picture(&paths[i % paths.len()], &fonts, &mut r) else { continue };
                 let rgba: Vec<u8> = sent.pixels().flat_map(|p| [p.0[0], p.0[1], p.0[2], 255]).collect();
@@ -395,7 +395,9 @@ pub fn make(order: &Order) -> Result<(), String> {
                 trust.iter().for_each(|t| bytes.extend(t));
                 bytes.extend(sound);
                 bytes.extend(dot.to_le_bytes());
-                if std::fs::write(file.with_extension("new"), bytes).and_then(|()| std::fs::rename(file.with_extension("new"), &file)).is_ok() {
+                // Another of these programs may be at the same card.
+                let new = file.with_extension(format!("{}.new", std::process::id()));
+                if std::fs::write(&new, bytes).and_then(|()| std::fs::rename(&new, &file)).is_ok() {
                     let n = made.fetch_add(1, Ordering::Relaxed) + 1;
                     if n.is_multiple_of(50) { println!("{n} cards"); }
                 }

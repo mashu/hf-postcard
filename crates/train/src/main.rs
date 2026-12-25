@@ -3,10 +3,12 @@
 //!     postcard-train cards --photos DIR --out DIR [--count 2000] [--seed 1]
 //!                          [--noise DIR] [--renew yes]
 //!     postcard-train train --data DIR --val DIR --out postcard.net
-//!                          [--from postcard.net] [--ears 32,8] [--widths 32,56,96,128] [--fine 32]
-//!                          [--steps 60000] [--minutes 0] [--batch 16] [--rate 0.0008]
+//!                          [--net unet|conformer] [--from postcard.net]
+//!                          [--ears 32,8] [--widths 32,56,96,128] [--fine 32]
+//!                          [--steps 60000] [--minutes 0] [--batch 8] [--rate 0.0008]
 //!                          [--every 1000] [--readers N] [--device cpu|cuda|wgpu]
 //!     postcard-train score --net postcard.net --val DIR
+//!     postcard-train try [--batch 8] [--most SECONDS] [--device cpu|cuda|wgpu]
 //!
 //! `cards` takes photographs, writes on them as operators do, sends them over
 //! made-up HF paths and receives them with Postcard's own receiver. With
@@ -16,7 +18,12 @@
 //!
 //! The network kept is the one that did best on the held-out cards; make those
 //! with photographs that are not in the training set. `score` runs the very code
-//! that the page runs. `train.sh` does all of it.
+//! that the page runs. `try` sees in a minute whether the graphics card can train
+//! both kinds of network, and counts as the processor does. `train.sh` does all of it.
+//!
+//! `--widths` are, for the Conformer, its outer and inner width, its blocks and
+//! its heads: 32,96,4,4. With `--minutes` the training ends by the clock, and
+//! tells how it is doing up to 48 times on the way.
 
 mod cards;
 mod file;
@@ -31,9 +38,9 @@ use std::time::Instant;
 
 use burn::grad_clipping::GradientClippingConfig;
 use burn::module::Module;
-use burn::optim::{AdamWConfig, GradientsParams};
+use burn::optim::{AdamWConfig, GradientsParams, ModuleOptimizer};
 use burn::tensor::{Device, Tensor, TensorData};
-use net::{Heard, Net, PLANES, Weights, Widths};
+use net::{Heard, Kind, Net, PLANES, Weights, Widths};
 use postcard_core::hear::EARS;
 use postcard_core::mend::scaled;
 use postcard_core::{Evidence, Mender};
@@ -115,15 +122,16 @@ fn read_ahead(dir: &str, size: usize, readers: usize, seed: u64) -> Receiver<Pie
     for reader in 0..readers {
         let (give, dir, mut rng) = (give.clone(), dir.to_string(), Rng(seed.wrapping_mul(1000).wrapping_add(reader as u64)));
         std::thread::spawn(move || {
-            // Pieces of a quarter of a card: more kinds of damage in a batch.
-            let (h, w) = (H / 2, W / 2);
+            // Half cards, for more kinds of damage in a batch; but whole rows,
+            // for what happens in time happens along them.
+            let h = H / 2;
             loop {
                 let Ok(paths) = cards(&dir) else { return };
                 for _ in 0..200 {
-                    let mut pieces = Pieces::new(h, w);
+                    let mut pieces = Pieces::new(h, W);
                     while pieces.count < size {
-                        let (path, top, left) = (rng.pick(&paths), 2 * rng.below((H - h) / 2 + 1), 2 * rng.below((W - w) / 2 + 1));
-                        if let Err(e) = pieces.add(path, top, left) { eprintln!("{}: {e}", path.display()); return; }
+                        let (path, top) = (rng.pick(&paths), 2 * rng.below((H - h) / 2 + 1));
+                        if let Err(e) = pieces.add(path, top, 0) { eprintln!("{}: {e}", path.display()); return; }
                     }
                     if give.send(pieces).is_err() { return; }
                 }
@@ -182,6 +190,9 @@ fn score_as_the_page(net: &Path, held: &[PathBuf]) -> Result<(), String> {
     all.sort_by(|a, b| a[0].total_cmp(&b[0]));
     let third = all.len().div_ceil(3);
     for (name, some) in ["the worst", "the middling", "the best"].iter().zip(all.chunks(third)) { tell(name, some); }
+    let began = Instant::now();
+    if let Some(card) = held.first() { one(card).map_err(|e| e.to_string())?; }
+    println!("{:.1} seconds a picture on one core of this processor", began.elapsed().as_secs_f64());
     println!("the network did better than the cleaned card on {} of {}", all.iter().filter(|s| s[2] > s[1]).count(), all.len());
     Ok(())
 }
@@ -219,42 +230,107 @@ impl Args {
     fn number<T: std::str::FromStr>(&self, name: &str, other: T) -> Result<T, String> { self.0.get(name).map_or(Ok(other), |v| v.parse().map_err(|_| format!("--{name} {v} is not a number"))) }
 }
 
+fn on(args: &Args) -> Result<Device, String> {
+    Ok(device(args.text("device", if cfg!(feature = "cuda") { "cuda" } else if cfg!(feature = "wgpu") { "wgpu" } else { "cpu" }))?.autodiff())
+}
+
+fn optimizer() -> ModuleOptimizer {
+    AdamWConfig::new().with_weight_decay(1e-4).with_grad_clipping(Some(GradientClippingConfig::Norm(1.0))).init()
+}
+
+/// One step; gives the network back, and how far off it was before.
+fn step(net: Net, optimizer: &mut ModuleOptimizer, pieces: Pieces, rate: f64, on: &Device) -> (Net, Tensor<1>) {
+    let (heard, sent) = pieces.put(on);
+    let off = loss(net.forward(heard), sent);
+    let grads = GradientsParams::from_grads(off.backward(), &net);
+    (optimizer.step(rate, net, grads), off)
+}
+
+/// Both kinds at the size they are trained at.
+fn usual(kind: Kind) -> Widths {
+    Widths { kind, ears: [32, 8], net: match kind { Kind::UNet => [32, 56, 96, 128], Kind::Conformer => [32, 96, 4, 4] }, fine: 32 }
+}
+
+/// Can this graphics card train both kinds? First small ones, against the
+/// processor: a card, or its driver, that counts wrong would spoil a night.
+/// Then those of full size, for the memory and the time they take.
+fn try_out(args: &Args) -> Result<(), String> {
+    let (on, plain, size) = (on(args)?, Device::flex().autodiff(), args.number("batch", 8usize)?);
+    let made_up = |rng: &mut Rng, count: usize, h: usize, w: usize| {
+        let mut some = |n: usize| (0..n * h * w).map(|i| ((i / 7 % w) as f32 / w as f32 + rng.unit() as f32 - 1.0).clamp(-1.0, 1.0)).collect::<Vec<f32>>();
+        Pieces { count, h, w, sent: some(3 * count), pictures: some(PLANES * count), sound: some(3 * EARS * count), dot: vec![0.43; count] }
+    };
+    for (name, kind) in [("unet", Kind::UNet), ("conformer", Kind::Conformer)] {
+        let small = Widths { kind, ears: [8, 4], net: if kind == Kind::UNet { [8, 12, 16, 20] } else { [8, 16, 2, 2] }, fine: 8 };
+        let weights = Net::new(small, Weights::Fresh, &plain).weights();
+        let [here, there] = [&plain, &on].map(|on| {
+            let (mut net, mut optimizer, mut rng) = (Net::new(small, Weights::Kept(weights.clone().into_iter()), on), optimizer(), Rng(4));
+            (0..12).map(|_| { let (after, off) = step(net.clone(), &mut optimizer, made_up(&mut rng, 2, 32, 64), 3e-3, on); net = after; off.into_scalar::<f32>() }).collect::<Vec<f32>>()
+        });
+        let apart = here.iter().zip(&there).map(|(a, b)| (a - b).abs() / a).fold(0f32, |a, b| if b.is_nan() { f32::INFINITY } else { a.max(b) });
+        if apart > 0.01 { return Err(format!("{name}: this device does not count as the processor does: {there:?}, not {here:?}")); }
+        let (mut net, mut optimizer, mut rng) = (Net::new(usual(kind), Weights::Fresh, &on), optimizer(), Rng(5));
+        let mut began = Instant::now();
+        // The first few make the kernels, which takes a while.
+        let steps = args.number("steps", 13usize)?.max(4);
+        for i in 0..steps {
+            let (after, off) = step(net, &mut optimizer, made_up(&mut rng, size, H / 2, W), 1e-4, &on);
+            net = after;
+            off.into_scalar::<f32>();
+            if i == 2 { began = Instant::now(); }
+        }
+        let each = began.elapsed().as_secs_f64() / (steps - 3) as f64;
+        let whole = net.valid().forward(made_up(&mut rng, 1, H, W).put(&on.clone().inner()).0).sum().into_scalar::<f32>();
+        if !whole.is_finite() { return Err(format!("{name}: no numbers come out")); }
+        if each > args.number("most", f64::INFINITY)? { return Err(format!("{name}: {each:.1} seconds a step is too slow for a graphics card")); }
+        println!("{name} works: {each:.2} seconds a step, some {:.0} steps an hour", 3600.0 / each);
+    }
+    Ok(())
+}
+
 fn train(args: &Args) -> Result<(), String> {
-    let on = device(args.text("device", if cfg!(feature = "cuda") { "cuda" } else if cfg!(feature = "wgpu") { "wgpu" } else { "cpu" }))?.autodiff();
-    let (steps, size, rate, every, minutes) = (args.number("steps", 60_000usize)?, args.number("batch", 16usize)?, args.number("rate", 8e-4f64)?, args.number("every", 1000usize)?, args.number("minutes", 0f64)?);
+    let on = on(args)?;
+    let (steps, size, rate, every, minutes) = (args.number("steps", 60_000usize)?, args.number("batch", 8usize)?, args.number("rate", 8e-4f64)?, args.number("every", 1000usize)?, args.number("minutes", 0f64)?);
     let (out, data, seed) = (Path::new(args.need("out")?), args.need("data")?, args.number("seed", 1u64)?);
     let (count, held) = (cards(data)?.len(), cards(args.need("val")?)?);
-    let new = Widths { ears: args.list("ears", [32, 8])?, net: args.list("widths", [32, 56, 96, 128])?, fine: args.number("fine", 32)? };
+    let new = usual(match args.text("net", "unet") { "unet" => Kind::UNet, "conformer" => Kind::Conformer, other => return Err(format!("--net {other}: unet or conformer was expected")) });
+    let new = Widths { ears: args.list("ears", new.ears)?, net: args.list("widths", new.net)?, fine: args.number("fine", new.fine)?, ..new };
     let (widths, weights) = match args.0.get("from") {
         Some(path) => { let (widths, kept) = file::load(Path::new(path), new)?; (widths, Weights::Kept(kept.into_iter())) }
         None => (new, Weights::Fresh),
     };
-    if widths.net[0] % 4 != 0 { return Err("the first of --widths must divide by 4".into()); }
+    if widths.kind != new.kind { return Err("the network to go on from is of the other kind".into()); }
+    let [a, d, _, heads] = widths.net;
+    if a % 4 != 0 || widths.kind == Kind::Conformer && (heads == 0 || d % (2 * heads) != 0) { return Err("the first of --widths must divide by 4, the Conformer's second by twice its heads".into()); }
     let mut net = Net::new(widths, weights, &on);
-    println!("{} weights; {count} cards to learn from, {} held out", net.weights().iter().map(Vec::len).sum::<usize>(), held.len());
-    let mut optimizer = AdamWConfig::new().with_weight_decay(1e-4).with_grad_clipping(Some(GradientClippingConfig::Norm(1.0))).init();
+    println!("{:?}, {} weights; {count} cards to learn from, {} held out", widths.kind, net.weights().iter().map(Vec::len).sum::<usize>(), held.len());
+    let mut optimizer = optimizer();
     let [received, cleaned, start] = score(&net.valid(), &held, &on.clone().inner())?;
     println!("held out: {received:.2} dB as received, {cleaned:.2} as cleaned, {start:.2} at the start");
     // At the start the network is the one given, or adds nothing to the cleaned card.
     let (mut best, began, mut losses) = (start, Instant::now(), Vec::new());
+    // When it was last seen how good the network is, and how long that took.
+    let (mut seen, mut took) = (Instant::now(), 0.0);
     let ahead = read_ahead(data, size, args.number("readers", cores() / 2)?.clamp(1, 16), seed);
-    for step in 0..steps {
+    for i in 0..steps {
         let by_the_clock = || if minutes > 0.0 { began.elapsed().as_secs_f64() / 60.0 / minutes } else { 0.0 };
-        let gone = (step as f64 / steps as f64).max(by_the_clock()).min(1.0);
-        let (heard, sent) = ahead.recv().map_err(|_| format!("the cards in {data} can no longer be read"))?.put(&on);
-        let off = loss(net.forward(heard), sent);
+        let gone = (i as f64 / steps as f64).max(by_the_clock()).min(1.0);
+        let pieces = ahead.recv().map_err(|_| format!("the cards in {data} can no longer be read"))?;
+        let ease = ((i + 1) as f64 / 200.0).min(1.0) * (0.02 + 0.98 * 0.5 * (1.0 + (std::f64::consts::PI * gone).cos()));
+        let (after, off) = step(net, &mut optimizer, pieces, rate * ease, &on);
+        net = after;
         // Asked only now and then: the answer has to be waited for.
-        if step % 10 == 0 { losses.push(off.clone().into_scalar::<f32>()); }
-        let grads = GradientsParams::from_grads(off.backward(), &net);
-        let ease = ((step + 1) as f64 / 200.0).min(1.0) * (0.02 + 0.98 * 0.5 * (1.0 + (std::f64::consts::PI * gone).cos()));
-        net = optimizer.step(rate * ease, net, grads);
-        let over = step + 1 == steps || by_the_clock() >= 1.0;
-        if (step + 1) % every == 0 || over {
+        if i % 10 == 0 || losses.is_empty() { losses.push(off.into_scalar::<f32>()); }
+        let over = i + 1 == steps || by_the_clock() >= 1.0;
+        if over || if minutes > 0.0 { seen.elapsed().as_secs_f64() >= f64::max(minutes * 60.0 / 48.0, 10.0 * took) } else { (i + 1) % every == 0 } {
+            let asked = Instant::now();
             let [_, _, now] = score(&net.valid(), &held, &on.clone().inner())?;
             let better = now > best;
             if better { best = now; file::save(out, widths, &format!("{:+.2} dB over the cleaned card on {} held-out cards", now - cleaned, held.len()), &net.weights())?; }
-            println!("step {:6}  {:5.1} min  loss {:.4}  held out {now:.2} dB ({:+.2}){}", step + 1, began.elapsed().as_secs_f64() / 60.0, losses.iter().sum::<f32>() / losses.len().max(1) as f32, now - cleaned, if better { "  saved" } else { "" });
+            println!("step {:6}  {:6.1} min  loss {:.4}  held out {now:.2} dB ({:+.2}){}", i + 1, began.elapsed().as_secs_f64() / 60.0, losses.iter().sum::<f32>() / losses.len().max(1) as f32, now - cleaned, if better { "  saved" } else { "" });
+            if !now.is_finite() { return Err("the network has lost its way: no numbers come out".into()); }
             losses.clear();
+            (seen, took) = (Instant::now(), asked.elapsed().as_secs_f64());
         }
         if over { break; }
     }
@@ -281,8 +357,9 @@ fn run() -> Result<(), String> {
             seed: args.number("seed", 1)?,
             renew: args.text("renew", "no") == "yes",
         }),
+        "try" => try_out(&args),
         "score" => score_as_the_page(Path::new(args.need("net")?), &cards(args.need("val")?)?),
-        _ => Err("postcard-train cards|train|score: see src/main.rs for what they take".into()),
+        _ => Err("postcard-train cards|train|score|try: see src/main.rs for what they take".into()),
     }
 }
 
@@ -297,8 +374,11 @@ mod tests {
     /// The network in Burn, here, and the one the page runs, in the core.
     #[test]
     fn both_networks_are_the_same() {
+        one_network_is_the_same(Widths { kind: Kind::UNet, ears: [10, 4], net: [8, 12, 16, 20], fine: 6 });
+        one_network_is_the_same(Widths { kind: Kind::Conformer, ears: [10, 4], net: [8, 24, 2, 3], fine: 6 });
+    }
+    fn one_network_is_the_same(widths: Widths) {
         let on = Device::flex();
-        let widths = Widths { ears: [10, 4], net: [8, 12, 16, 20], fine: 6 };
         let mut weights = Net::new(widths, Weights::Fresh, &on).weights();
         // The last layers of both kinds start at nought; here they must say something.
         let mut rng = Rng(3);
@@ -337,7 +417,7 @@ mod tests {
         if String::from_utf8_lossy(&old[..200]).contains("\"ears\"") { return; }
         let dir = std::env::temp_dir();
         std::fs::write(dir.join("postcard-old.net"), &old).unwrap();
-        let (widths, kept) = file::load(&dir.join("postcard-old.net"), Widths { ears: [8, 4], net: [4; 4], fine: 6 }).unwrap();
+        let (widths, kept) = file::load(&dir.join("postcard-old.net"), Widths { kind: Kind::UNet, ears: [8, 4], net: [4; 4], fine: 6 }).unwrap();
         file::save(&dir.join("postcard-eared.net"), widths, "a test", &kept).unwrap();
         let mut rng = Rng(5);
         let (w, h) = (64, 32);
