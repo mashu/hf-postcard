@@ -155,11 +155,41 @@ fn score(net: &Net, held: &[PathBuf], device: &Device) -> Result<[f64; 3], Strin
     Ok(sums.map(|s| s / held.len() as f64))
 }
 
+/// How far off each picture is where lines, or parts of them, arrived aside. Of
+/// all pieces of 56 dots of one colour with something in them to see, those
+/// count that a shift by 2 dots or more explains well, so in noise some are
+/// missed. The first two pictures, received and cleaned, say which ones. Gives
+/// the sum of squares for each picture, how many pieces lie aside, and of how many.
+fn aside(sent: &[u8], pictures: [&[u8]; 3]) -> [f64; 5] {
+    const LONG: usize = 56;
+    const FAR: usize = 20;
+    let mut told = [0.0; 5];
+    for y in 0..H { for c in 0..3 { for x in (FAR..W - FAR - LONG + 1).step_by(LONG) {
+        let row = |p: &[u8], from: usize| -> [f32; LONG] { std::array::from_fn(|i| f32::from(p[4 * (y * W + from + i) + c])) };
+        let there = row(sent, x);
+        let mean = there.iter().sum::<f32>() / LONG as f32;
+        if there.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / LONG as f32 <= 144.0 { continue; }
+        told[4] += 1.0;
+        let apart = |picture: &[u8], s: usize| row(picture, x).iter().zip(row(sent, x + FAR - s)).map(|(a, b)| (a - b).powi(2)).sum::<f32>() / LONG as f32;
+        let off = pictures[..2].iter().any(|picture| {
+            let all: Vec<f32> = (0..=2 * FAR).map(|s| apart(picture, s)).collect();
+            let best = (0..all.len()).fold(0, |a, b| if all[b] < all[a] { b } else { a });
+            best.abs_diff(FAR) >= 2 && all[best] < 0.5 * all[FAR] && all[best] < 250.0
+        });
+        if off {
+            told[3] += 1.0;
+            for (sum, picture) in told.iter_mut().zip(pictures) { *sum += f64::from(apart(picture, FAR)); }
+        }
+    } } }
+    told
+}
+
 /// The same with the code that the page runs, card by card.
 fn score_as_the_page(net: &Path, held: &[PathBuf]) -> Result<(), String> {
     let net = Mender::from_bytes(&std::fs::read(net).map_err(|e| format!("{}: {e}", net.display()))?).ok_or("not a network of Postcard's")?;
     let n = W * H;
-    let one = |path: &PathBuf| -> std::io::Result<[f64; 3]> {
+    // How close, in dB, and then what `aside` tells.
+    let one = |path: &PathBuf| -> std::io::Result<[f64; 8]> {
         let card = std::fs::read(path)?;
         let rgba = |p: usize| (0..n).flat_map(|i| [card[p * n + i], card[(p + 1) * n + i], card[(p + 2) * n + i], 255]).collect::<Vec<u8>>();
         let evidence = Evidence {
@@ -169,10 +199,13 @@ fn score_as_the_page(net: &Path, held: &[PathBuf]) -> Result<(), String> {
         };
         let (sent, cleaned, received) = (rgba(0), rgba(3), rgba(6));
         let decoded = net.mend(&cleaned, &received, &evidence, W, H);
-        Ok([received, cleaned, decoded].map(|picture| {
+        let pictures = [&received[..], &cleaned, &decoded];
+        let [a, b, c] = pictures.map(|picture| {
             let e: f64 = picture.iter().zip(&sent).map(|(&a, &b)| (f64::from(a) - f64::from(b)).powi(2)).sum::<f64>() / (3 * n) as f64;
             10.0 * (65_025.0 / e.max(1e-5)).log10()
-        }))
+        });
+        let [d, e, f, off, all] = aside(&sent, pictures);
+        Ok([a, b, c, d, e, f, off, all])
     };
     let share = held.len().div_ceil(cores());
     let mut all = std::thread::scope(|scope| {
@@ -180,7 +213,7 @@ fn score_as_the_page(net: &Path, held: &[PathBuf]) -> Result<(), String> {
         parts.into_iter().map(|p| p.join().map_err(|_| "a thread failed".to_string())?.map_err(|e| e.to_string())).collect::<Result<Vec<_>, String>>()
     })?.concat();
     println!("               cards  received  cleaned  network");
-    let tell = |name: &str, some: &[[f64; 3]]| {
+    let tell = |name: &str, some: &[[f64; 8]]| {
         if some.is_empty() { return; }
         let mean = |i: usize| some.iter().map(|s| s[i]).sum::<f64>() / some.len() as f64;
         println!("{name:14} {:5} {:9.2} {:8.2} {:8.2}  dB", some.len(), mean(0), mean(1), mean(2));
@@ -190,6 +223,9 @@ fn score_as_the_page(net: &Path, held: &[PathBuf]) -> Result<(), String> {
     all.sort_by(|a, b| a[0].total_cmp(&b[0]));
     let third = all.len().div_ceil(3);
     for (name, some) in ["the worst", "the middling", "the best"].iter().zip(all.chunks(third)) { tell(name, some); }
+    let sum = |i: usize| all.iter().map(|s| s[i]).sum::<f64>();
+    let close = |i: usize| 10.0 * (65_025.0 * sum(6) / sum(i).max(1e-5)).log10();
+    if sum(6) > 0.0 { println!("shifted parts        {:9.2} {:8.2} {:8.2}  dB, where a line or part of it arrived 2 dots or more aside: {:.1}% of all", close(3), close(4), close(5), 100.0 * sum(6) / sum(7)); }
     let began = Instant::now();
     if let Some(card) = held.first() { one(card).map_err(|e| e.to_string())?; }
     println!("{:.1} seconds a picture on one core of this processor", began.elapsed().as_secs_f64());

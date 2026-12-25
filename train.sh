@@ -101,6 +101,14 @@ if [ ! -d data/photos/val ]; then
 fi
 [ -z "$MORE" ] || fetch test2017 data/photos/train/more
 
+# The sort of damage that the cards have. Those of an older sort make way for
+# new ones, and networks that learned from them are set aside.
+sort=2
+if [ "$(cat data/sort 2> /dev/null)" != $sort ]; then
+    rm -f data/train/*.card data/val/*.card
+    for net in data/unet.net data/conformer.net; do [ ! -f "$net" ] || mv "$net" "$net.before"; done
+    echo $sort > data/sort
+fi
 say "making the cards"
 rm -f data/train/*.new data/val/*.new
 "$train" cards --photos data/photos/val --out data/val --count "$HELD" --seed 99 ${NOISE:+--noise "$NOISE"} 9>&-

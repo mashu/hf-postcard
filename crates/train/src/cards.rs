@@ -290,10 +290,42 @@ fn hold(y: &mut [f32], r: &mut Rng) {
     }
 }
 
-/// The audio of a picture after an HF path: two ways through the ionosphere
-/// that fade, noise, static crashes, other stations, the receiver's filter and
-/// gain, now and then sound that got lost. One in five is strong and steady:
-/// the network must also learn to leave a good card good.
+/// A value between samples, by a cubic through the four about it.
+fn between(y: &[f32], at: f64) -> f32 {
+    let (i, t) = (at.floor() as i64, (at - at.floor()) as f32);
+    let [a, b, c, d] = [-1, 0, 1, 2].map(|k| usize::try_from(i + k).ok().and_then(|i| y.get(i)).copied().unwrap_or(0.0));
+    b + 0.5 * t * (c - a + t * (2.0 * a - 5.0 * b + 4.0 * c - d + t * (3.0 * (b - c) + d - a)))
+}
+
+/// An uneven clock, of a sound card or of a program that keeps two of them
+/// together: lines wander aside by up to a millisecond or two, and come back.
+fn wander(y: &[f32], r: &mut Rng) -> Vec<f32> {
+    let waves: Vec<(f64, f64, f64)> = (0..3).map(|_| {
+        let long = r.between(0.7f64.ln(), 60f64.ln()).exp() * RATE;
+        (r.between(0.1f64.ln(), 1f64.ln()).exp() * RATE / 1000.0, TAU / long, r.between(0.0, TAU))
+    }).collect();
+    (0..y.len()).map(|i| between(y, i as f64 + waves.iter().map(|(size, turn, from)| size * (turn * i as f64 + from).sin()).sum::<f64>())).collect()
+}
+
+/// Sound that a computer in between lost, played twice, or was late with: what
+/// follows lies aside, to the left or to the right.
+fn stumble(y: &mut Vec<f32>, r: &mut Rng) {
+    for _ in 0..*r.pick(&[1, 1, 1, 2, 3, 5]) {
+        let long = (r.between(1f64.ln(), 40f64.ln()).exp() * RATE / 1000.0) as usize;
+        let at = r.below(y.len() - long);
+        match r.below(4) {
+            0 | 1 => { y.drain(at..at + long); }
+            2 => { let twice = y[at..at + long].to_vec(); y.splice(at..at, twice); }
+            _ => { y.splice(at..at, vec![0.0; long]); }
+        }
+    }
+}
+
+/// The audio of a picture after an HF path: ways through the ionosphere that
+/// fade, some longer than others and changing as they go, noise, static crashes,
+/// other stations, the receiver's filter and gain, a clock that is not even, and
+/// sound that got lost. One in five is strong and steady: the network must also
+/// learn to leave a good card good.
 fn path(mode: &Mode, rgba: &[u8], noises: &[Vec<f32>], r: &mut Rng) -> Vec<f32> {
     let air = Air { rate: RATE, offset: r.between(-60.0, 60.0), ppm: r.between(-80.0, 80.0), phase: 0.0 };
     let (a, b) = (transmit(mode, rgba, air), transmit(mode, rgba, Air { phase: PI / 2.0, ..air }));
@@ -302,15 +334,22 @@ fn path(mode: &Mode, rgba: &[u8], noises: &[Vec<f32>], r: &mut Rng) -> Vec<f32> 
     let strong = r.unit() < 0.2;
     let calm = strong || r.unit() < 0.2;
     let spread = r.between(0.05f64.ln(), 0.9f64.ln()).exp();
-    let (one, two) = (gain(len, spread, r), gain(len, spread, r));
-    let steady = r.between(0.3, 1.3);
-    let late = (r.between(0.4, 3.0) * RATE / 1000.0) as usize;
-    let second = if r.unit() < 0.35 { r.between(0.3, 0.9) } else { r.between(0.0, 0.3) };
+    let (one, steady) = (gain(len, spread, r), r.between(0.3, 1.3));
     for i in 0..len {
-        let at = |i: usize| (f64::from(a[i]), f64::from(b[i]));
-        let (now, then) = (at(i), at(i.saturating_sub(late)));
-        let (p, q) = (one(i), two(i));
-        y[lead + i] = if calm { now.0 } else { (steady + p.0) * now.0 + p.1 * now.1 + second * (q.0 * then.0 + q.1 * then.1) } as f32;
+        let (now, p) = ((f64::from(a[i]), f64::from(b[i])), one(i));
+        y[lead + i] = if calm { now.0 } else { (steady + p.0) * now.0 + p.1 * now.1 } as f32;
+    }
+    // Echoes, 0.3 to 4 ms late, which may change by half a millisecond on the
+    // way. While one is louder than the rest, all dots lie aside by as much.
+    let echoes = if calm { 0 } else { *r.pick(&[1, 1, 1, 2, 3]) };
+    for _ in 0..echoes {
+        let loud = if r.unit() < 0.5 { r.between(0.3, 1.1) } else { r.between(0.0, 0.3) };
+        let (late, swing) = (r.between(0.3f64.ln(), 4f64.ln()).exp() * RATE / 1000.0, r.between(0.0, 0.5) * RATE / 1000.0);
+        let (two, turn, from) = (gain(len, spread, r), TAU / (r.between(20.0, 200.0) * RATE), r.between(0.0, TAU));
+        for i in 0..len {
+            let (q, then) = (two(i), i as f64 - (late + swing * (turn * i as f64 + from).sin()).max(0.0));
+            y[lead + i] += (loud * (q.0 * f64::from(between(&a, then)) + q.1 * f64::from(between(&b, then)))) as f32;
+        }
     }
     let power = y.iter().map(|&v| f64::from(v * v)).sum::<f64>() / len as f64;
     // Signal to noise as reports give it, in 2.5 kHz.
@@ -335,10 +374,8 @@ fn path(mode: &Mode, rgba: &[u8], noises: &[Vec<f32>], r: &mut Rng) -> Vec<f32> 
     let (low, high) = *r.pick(&[(200.0, 2900.0), (300.0, 2700.0), (300.0, 2700.0), (300.0, 2500.0), (650.0, 2290.0)]);
     let mut y = band(&y, low, high);
     if r.unit() < 0.3 { hold(&mut y, r); }
-    if r.unit() < 0.05 {
-        let at = r.below(y.len() - 1000);
-        y.drain(at..at + 60 + r.below(400));
-    }
+    if r.unit() < 0.2 { y = wander(&y, r); }
+    if r.unit() < 0.2 { stumble(&mut y, r); }
     y
 }
 
@@ -411,6 +448,18 @@ pub fn make(order: &Order) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A tone read off between its samples is still that tone, and a clock that wanders comes back.
+    #[test]
+    fn time_can_be_bent() {
+        let tone = |at: f64| (TAU * 1900.0 * at / RATE).sin() as f32;
+        let y: Vec<f32> = (0..12_000).map(|i| tone(i as f64)).collect();
+        for at in [100.0, 100.25, 733.5, 5000.9] { assert!((between(&y, at) - tone(at)).abs() < 0.1, "at {at}: {}, not {}", between(&y, at), tone(at)); }
+        let slow: Vec<f32> = (0..12_000).map(|i| i as f32).collect();
+        let bent = wander(&slow, &mut Rng(2));
+        let most = bent.iter().zip(&slow).skip(50).take(11_900).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
+        assert!(most > 1.0 && most <= 36.5, "aside by {most} samples");
+    }
 
     /// Two channels at 48 kHz: the left one, at our rate and of size one, without what follows the sound.
     #[test]

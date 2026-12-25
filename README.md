@@ -27,7 +27,7 @@ The network decodes from the sound: it is given how strong 24 tones were at ever
 
 Each takes 4 hours, and an hour more the first time; `./train.sh both` does one after the other. The logs are `data/unet.log` and `data/conformer.log`, and end with a comparison of all networks there are.
 
-The script fetches 5000 photographs (COCO 2017, 0.8 GB), puts callsigns and lettering on them, sends them over simulated HF paths (fading, echoes, noise, static crashes, Morse, other stations, a pumping AGC), receives them with Postcard's own receiver, and trains while new cards replace old ones. Started again, it goes on from the best so far. `HOURS=8 ./train.sh unet` trains for longer.
+The script fetches 5000 photographs (COCO 2017, 0.8 GB), puts callsigns and lettering on them, sends them over simulated HF paths (fading, echoes that shift parts of lines, noise, static crashes, Morse, other stations, a pumping AGC, uneven clocks, sound lost or played twice), receives them with Postcard's own receiver, and trains while new cards replace old ones. Started again, it goes on from the best so far. `HOURS=8 ./train.sh unet` trains for longer.
 
 It learns your own band's noise from recordings without a picture on them, as WAV files in a folder: `NOISE=~/band ./train.sh unet`. The rest is explained in [train.sh](train.sh).
 
