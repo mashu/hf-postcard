@@ -4,6 +4,7 @@
 //!                          [--noise DIR] [--renew yes]
 //!     postcard-train train --data DIR --val DIR --out postcard.net
 //!                          [--net unet|conformer] [--from postcard.net]
+//!                          [--start cleaned|received]
 //!                          [--ears 32,8] [--widths 32,56,96,128] [--fine 32]
 //!                          [--steps 60000] [--minutes 0] [--batch 8] [--rate 0.0008]
 //!                          [--every 1000] [--readers N] [--device cpu|cuda|wgpu]
@@ -29,6 +30,9 @@
 //! photograph (flow.rs), and writes both into one file. The network should have
 //! learned with `--loss square` last, so that its picture is the mean of all
 //! those that the sound allows.
+//!
+//! A network is given the card both cleaned and as received, and says what to
+//! add to one of them: `--start` says to which. The file remembers it.
 //!
 //! `--widths` are, for the Conformer, its outer and inner width, its blocks and
 //! its heads: 32,96,4,4. With `--minutes` the training ends by the clock, and
@@ -295,7 +299,7 @@ fn step(net: Net, optimizer: &mut ModuleOptimizer, pieces: Pieces, loss: Loss, r
 
 /// Both kinds at the size they are trained at.
 fn usual(kind: Kind) -> Widths {
-    Widths { kind, ears: [32, 8], net: match kind { Kind::UNet => [32, 56, 96, 128], Kind::Conformer => [32, 96, 4, 4] }, fine: 32 }
+    Widths { kind, received: false, ears: [32, 8], net: match kind { Kind::UNet => [32, 56, 96, 128], Kind::Conformer => [32, 96, 4, 4] }, fine: 32 }
 }
 
 /// Can this graphics card train every kind? First small ones, against the
@@ -308,7 +312,7 @@ fn try_out(args: &Args) -> Result<(), String> {
         Pieces { count, h, w, sent: some(3 * count), pictures: some(PLANES * count), sound: some(3 * EARS * count), dot: vec![0.43; count] }
     };
     for (name, kind) in [("unet", Kind::UNet), ("conformer", Kind::Conformer)] {
-        let small = Widths { kind, ears: [8, 4], net: if kind == Kind::UNet { [8, 12, 16, 20] } else { [8, 16, 2, 2] }, fine: 8 };
+        let small = Widths { kind, received: false, ears: [8, 4], net: if kind == Kind::UNet { [8, 12, 16, 20] } else { [8, 16, 2, 2] }, fine: 8 };
         let weights = Net::new(small, Weights::Fresh, &plain).weights();
         let [here, there] = [&plain, &on].map(|on| {
             let (mut net, mut optimizer, mut rng) = (Net::new(small, Weights::Kept(weights.clone().into_iter()), on), optimizer(), Rng(4));
@@ -344,19 +348,22 @@ fn train(args: &Args) -> Result<(), String> {
     let loss: Loss = match args.text("loss", "edges") { "edges" => loss, "square" => square, other => return Err(format!("--loss {other}: edges or square was expected")) };
     let new = usual(match args.text("net", "unet") { "unet" => Kind::UNet, "conformer" => Kind::Conformer, other => return Err(format!("--net {other}: unet or conformer was expected")) });
     let new = Widths { ears: args.list("ears", new.ears)?, net: args.list("widths", new.net)?, fine: args.number("fine", new.fine)?, ..new };
+    let start = match args.text("start", "") { "" => None, "cleaned" => Some(false), "received" => Some(true), other => return Err(format!("--start {other}: cleaned or received was expected")) };
+    let new = Widths { received: start == Some(true), ..new };
     let (widths, weights) = match args.0.get("from") {
         Some(path) => { let (widths, kept) = file::load(Path::new(path), new)?; (widths, Weights::Kept(kept.into_iter())) }
         None => (new, Weights::Fresh),
     };
     if widths.kind != new.kind { return Err("the network to go on from is of the other kind".into()); }
+    if start.is_some_and(|start| start != widths.received) { return Err("the network to go on from adds to the other picture: leave --start out, or --from".into()); }
     let [a, d, _, heads] = widths.net;
     if a % 4 != 0 || widths.kind == Kind::Conformer && (heads == 0 || d % (2 * heads) != 0) { return Err("the first of --widths must divide by 4, the Conformer's second by twice its heads".into()); }
     let mut net = Net::new(widths, weights, &on);
-    println!("{:?}, {} weights; {count} cards to learn from, {} held out", widths.kind, net.weights().iter().map(Vec::len).sum::<usize>(), held.len());
+    println!("{:?}, {} weights, from the card {}; {count} cards to learn from, {} held out", widths.kind, net.weights().iter().map(Vec::len).sum::<usize>(), if widths.received { "as received" } else { "as cleaned" }, held.len());
     let mut optimizer = optimizer();
     let [received, cleaned, start] = score(&net.valid(), &held, &on.clone().inner())?;
     println!("held out: {received:.2} dB as received, {cleaned:.2} as cleaned, {start:.2} at the start");
-    // At the start the network is the one given, or adds nothing to the cleaned card.
+    // At the start the network is the one given, or adds nothing.
     let (mut best, began, mut losses) = (start, Instant::now(), Vec::new());
     // When it was last seen how good the network is, and how long that took.
     let (mut seen, mut took) = (Instant::now(), 0.0);
@@ -423,8 +430,10 @@ mod tests {
     /// The network in Burn, here, and the one the page runs, in the core.
     #[test]
     fn both_networks_are_the_same() {
-        one_network_is_the_same(Widths { kind: Kind::UNet, ears: [10, 4], net: [8, 12, 16, 20], fine: 6 });
-        one_network_is_the_same(Widths { kind: Kind::Conformer, ears: [10, 4], net: [8, 24, 2, 3], fine: 6 });
+        one_network_is_the_same(Widths { kind: Kind::UNet, received: false, ears: [10, 4], net: [8, 12, 16, 20], fine: 6 });
+        one_network_is_the_same(Widths { kind: Kind::Conformer, received: false, ears: [10, 4], net: [8, 24, 2, 3], fine: 6 });
+        one_network_is_the_same(Widths { kind: Kind::UNet, received: true, ears: [10, 4], net: [8, 12, 16, 20], fine: 6 });
+        one_network_is_the_same(Widths { kind: Kind::Conformer, received: true, ears: [10, 4], net: [8, 24, 2, 3], fine: 6 });
     }
     fn one_network_is_the_same(widths: Widths) {
         let on = Device::flex();
@@ -476,7 +485,7 @@ mod tests {
         for _ in 0..sizes.iter().sum() { old.extend(file::half(0.1 * rng.normal() as f32).to_le_bytes()); }
         let dir = std::env::temp_dir();
         std::fs::write(dir.join("postcard-old.net"), &old).unwrap();
-        let (widths, kept) = file::load(&dir.join("postcard-old.net"), Widths { kind: Kind::UNet, ears: [8, 4], net: [4; 4], fine: 6 }).unwrap();
+        let (widths, kept) = file::load(&dir.join("postcard-old.net"), Widths { kind: Kind::UNet, received: true, ears: [8, 4], net: [4; 4], fine: 6 }).unwrap();
         file::save(&dir.join("postcard-eared.net"), widths, "a test", &kept).unwrap();
         let (w, h) = (64, 32);
         let mut some = |n: usize| (0..n).map(|_| rng.below(256) as u8).collect::<Vec<u8>>();
@@ -491,8 +500,8 @@ mod tests {
     #[test]
     fn all_of_it_learns() {
         let (on, h, w) = (Device::flex().autodiff(), 32, 48);
-        for (kind, net) in [(Kind::UNet, [8, 12, 16, 20]), (Kind::Conformer, [8, 16, 2, 2])] {
-            let widths = Widths { kind, ears: [8, 4], net, fine: 8 };
+        for (kind, received, net) in [(Kind::UNet, false, [8, 12, 16, 20]), (Kind::UNet, true, [8, 12, 16, 20]), (Kind::Conformer, false, [8, 16, 2, 2])] {
+            let widths = Widths { kind, received, ears: [8, 4], net, fine: 8 };
             let (mut net, mut optimizer) = (Net::new(widths, Weights::Fresh, &on), optimizer());
             let (before, mut off) = (net.weights(), Vec::new());
             for _ in 0..80 {

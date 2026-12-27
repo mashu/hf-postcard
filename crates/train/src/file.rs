@@ -30,7 +30,7 @@ fn whole(h: u16) -> f32 {
 }
 
 pub fn save(path: &Path, widths: Widths, said: &str, weights: &[Vec<f32>]) -> Result<(), String> {
-    let version = match widths.kind { Kind::UNet => 2, Kind::Conformer => 3 };
+    let version = match widths.kind { Kind::UNet => 2, Kind::Conformer => 3 } + if widths.received { 2 } else { 0 };
     let mut bytes = format!("{{\"postcard_net\":{version},\"ears\":{:?},\"fine\":{},\"widths\":{:?},\"sharp\":{:?},{},\"note\":\"{said}\"}}\n", widths.ears, widths.fine, widths.net, crate::net::SHARP, sizes(weights)).into_bytes();
     for w in weights.iter().flatten() { bytes.extend(half(*w).to_le_bytes()); }
     write(path, &bytes)
@@ -120,10 +120,16 @@ pub fn load(path: &Path, new: Widths) -> Result<(Widths, Vec<Vec<f32>>), String>
     let (head, rest) = head(&bytes)?;
     let net = list(&head, "widths")?.try_into().map_err(|_| "four widths were expected")?;
     let weights = weights(&list(&head, "sizes")?, rest);
-    if !head.contains("\"ears\":") { let widths = Widths { kind: Kind::UNet, net, ..new }; return Ok((widths, add_to(weights, widths))); }
+    if !head.contains("\"ears\":") { let widths = Widths { kind: Kind::UNet, received: false, net, ..new }; return Ok((widths, add_to(weights, widths))); }
     let fine = head.split("\"fine\":").nth(1).and_then(|rest| rest.split(',').next()?.parse().ok()).ok_or("a broken file")?;
-    let kind = if head.contains("\"postcard_net\":3") { Kind::Conformer } else { Kind::UNet };
-    Ok((Widths { kind, ears: list(&head, "ears")?.try_into().map_err(|_| "two widths of ears were expected")?, net, fine }, weights))
+    let (kind, received) = match head.split("\"postcard_net\":").nth(1).and_then(|rest| rest.split(',').next()) {
+        Some("2") => (Kind::UNet, false),
+        Some("3") => (Kind::Conformer, false),
+        Some("4") => (Kind::UNet, true),
+        Some("5") => (Kind::Conformer, true),
+        _ => return Err("a network of a kind that this version doesn't know".into()),
+    };
+    Ok((Widths { kind, received, ears: list(&head, "ears")?.try_into().map_err(|_| "two widths of ears were expected")?, net, fine }, weights))
 }
 
 #[cfg(test)]

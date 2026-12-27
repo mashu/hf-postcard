@@ -56,6 +56,8 @@ fn numbers<const D: usize>(t: &Param<Tensor<D>>) -> Vec<f32> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Widths {
     pub kind: Kind,
+    /// Whether it says what to add to the card as received, or to the cleaned one. It is given both.
+    pub received: bool,
     /// The two layers that hear, dot by dot.
     pub ears: [usize; 2],
     /// The U-Net, from the outside in; or the Conformer's outer and inner width,
@@ -484,11 +486,13 @@ pub struct Net {
     f2: Conv,
     f3: Conv,
     f4: Conv,
+    /// The first plane of the picture that it adds to.
+    start: usize,
 }
 
 impl Net {
     pub fn new(widths: Widths, mut weights: Weights, device: &Device) -> Self {
-        let Widths { kind, ears: [one, two], net, fine } = widths;
+        let Widths { kind, received, ears: [one, two], net, fine } = widths;
         let (g, a) = (&mut weights, net[0]);
         Self {
             ear: Conv::sized(1, EARS + 1, one, 1, 1.0, g, device),
@@ -502,13 +506,14 @@ impl Net {
             f2: Conv::new(fine, fine, 1, 1.0, g, device),
             f3: Conv::new(fine, fine, 1, 1.0, g, device),
             f4: Conv::new(fine, 3, 1, 0.0, g, device),
+            start: if received { 3 } else { 0 },
         }
     }
 
     pub fn forward(&self, heard: Heard) -> Tensor<4> {
         let Heard { sound, pictures, dot } = heard;
         let [n, _, h, w] = pictures.dims();
-        let clean = pictures.clone().narrow(1, 0, 3);
+        let start = pictures.clone().narrow(1, self.start, 3);
         let long = dot.log().div_scalar(std::f32::consts::LN_2).reshape([n, 1, 1, 1]).expand([n, 3, h, w]).reshape([3 * n, 1, h, w]);
         // The same two layers for every dot of every colour, and only then all together.
         let x = relu(self.sense.forward(relu(self.ear.forward(Tensor::cat(vec![sound, long], 1)))));
@@ -519,7 +524,7 @@ impl Net {
         let large = unfolded(self.last.forward(y.clone()));
         let f = relu(self.f1.forward(Tensor::cat(vec![all, unfolded(y)], 1)));
         let f = relu(self.f3.forward(relu(self.f2.forward(f))));
-        clean + large + self.f4.forward(f)
+        start + large + self.f4.forward(f)
     }
 
     /// All weights, in the order in which `new` takes them.
