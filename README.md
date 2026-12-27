@@ -23,10 +23,29 @@ Sending needs CAT (Chrome or Edge), so that the frequency is known, and is only 
 Each card is kept in the browser together with the sound it was made from, as FLAC (about 1 MB a minute, 11 to 16 kHz, nothing lost in it that the receiver uses). Open a card to:
 
 - play the sound, or save it with *Save FLAC*;
-- *Decode again*, in another mode or with another network: choose a `.net` file, such as `data/conformer.net` from the training below. The new card is put beside the old one, so that they can be compared;
+- *Decode again*, in another mode or with another network. The new card is put beside the old one, so that they can be compared;
 - delete it. *Undo* brings it back for ten seconds.
 
 A saved FLAC dropped on the page is decoded again too, now or with a later version. It holds the time and the frequency it was heard at.
+
+### Which picture
+
+Each card is shown in up to four stages:
+
+| Stage | Made from | Good for |
+|---|---|---|
+| *As received* | the sound, dot by dot | judging the reception |
+| *Cleaned* | the received picture, by calculation | checking callsigns: nothing in it is invented |
+| *Mended* | the sound, by the network | looking at and saving; shown first |
+| *Enhanced* | the mended picture, by a second network | looks only, never callsigns |
+
+*Mended* is there for Scottie, Martin and similar modes. *Enhanced* is there only with a network file that holds the second network too.
+
+### Which network
+
+*Network*, under *Mode*, says which one makes the mended picture for all that is received from then on. The page has one built in; *Add a network file…* takes others, such as those from the training below, and keeps them in the browser.
+
+To choose between several, go by the score at the end of the training log, the higher the better: line *all*, column *network*. Then try them on your own reception: open a card, press *Decode again* once with each, and compare the lettering.
 
 ## Network
 
@@ -45,7 +64,7 @@ The graphics card trains, through CUDA; only NVIDIA's driver is needed for that,
 
 It learns your own band's noise from recordings without a picture on them, as WAV files in a folder: `NOISE=~/band ./train.sh unet`. The rest is explained in [train.sh](train.sh).
 
-To try a network, also while it is still being trained, open a received card, choose `data/unet.net` under *Network → From a file…*, and press *Decode again*. For cards as they come in, make it the page's own:
+A network can be tried in the page at any time, also while it is still being trained: *Network → Add a network file…*, and choose `data/unet.net`. To build it into the page instead:
 
 ```
 cp data/unet.net models/postcard.net

@@ -198,4 +198,5 @@ for net in models/postcard.net data/unet.net data/conformer.net data/flow.net; d
     "$train" score --net "$net" --val data/val
 done
 echo
-echo "To use this one in the page: cp $NET models/postcard.net && ./build.sh"
+echo "To use this one, choose $NET in the page: Network, Add a network file."
+echo "To build it in instead: cp $NET models/postcard.net && ./build.sh"

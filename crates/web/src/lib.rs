@@ -7,6 +7,7 @@
 use std::cell::RefCell;
 
 use postcard_core::mend::Way;
+use postcard_core::modes::Kind;
 use postcard_core::{Air, Event, MODES, Mender, Mode, Receiver, Tape, flac, transmit};
 
 #[derive(Default)]
@@ -127,8 +128,7 @@ pub extern "C" fn next() -> u32 {
                 let (w, h) = (card.mode.width, card.mode.height);
                 s.cards += 1;
                 let (coming, number) = (&mut s.coming, s.cards);
-                // The network has learned from cards of this width.
-                let mended = s.mender.as_ref().zip(card.evidence.as_ref()).filter(|_| w == 320).map(|(net, evidence)| {
+                let mended = s.mender.as_ref().zip(card.evidence.as_ref()).filter(|_| mends(card.mode)).map(|(net, evidence)| {
                     let mut out = net.mend(&card.cleaned, &card.received, evidence, w, h);
                     coming.extend(net.set_out(&out, &evidence.trust, w, h).map(|way| (number, w * card.rows, way)));
                     blacken(&mut out, w * card.rows);
@@ -143,6 +143,10 @@ pub extern "C" fn next() -> u32 {
         s.told = Told { numbers, data };
         kind
     })
+}
+/// Networks have learned from cards in red, green and blue, of this width.
+fn mends(mode: &Mode) -> bool {
+    mode.kind == Kind::Rgb && mode.width == 320
 }
 /// Rows that were never received.
 fn blacken(rgba: &mut [u8], from: usize) {
@@ -179,7 +183,7 @@ pub extern "C" fn data_len(i: usize) -> usize {
 #[unsafe(no_mangle)]
 pub extern "C" fn modes() {
     let list: Vec<String> = MODES.iter()
-        .map(|m| format!("{{\"id\":{:?},\"name\":{:?},\"vis\":{},\"w\":{},\"h\":{},\"seconds\":{}}}", m.id, m.name, m.vis, m.width, m.height, m.seconds()))
+        .map(|m| format!("{{\"id\":{:?},\"name\":{:?},\"vis\":{},\"w\":{},\"h\":{},\"seconds\":{},\"mends\":{}}}", m.id, m.name, m.vis, m.width, m.height, m.seconds(), mends(m)))
         .collect();
     with(|s| s.told = Told { numbers: vec![], data: vec![format!("[{}]", list.join(",")).into_bytes()] });
 }
