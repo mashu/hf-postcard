@@ -14,7 +14,7 @@ let run = 0, live = false, close = null, picture = null, demoing = false, lastBl
 engine.onerror = (e) => { say(`The decoder stopped: ${e.message}. Reload the page.`, true); };
 engine.onmessage = ({ data: e }) => {
   if (e.type === "song") { songs.get(e.no)?.(e.audio); songs.delete(e.no); return; }
-  if (e.job !== run && e.type !== "end") return;
+  if (e.job !== run && e.type !== "end" && e.type !== "enhanced") return;
   (heard[e.type] ?? (() => {}))(e);
 };
 const say = (text, problem = false) => { $("says").textContent = text; $("says").classList.toggle("problem", problem); };
@@ -56,7 +56,13 @@ const heard = {
     const views = [["Mended", e.mended], ["Cleaned", e.tidy], ["As received", e.data]].filter(([, d]) => d);
     if (views.length > 1) { both = { w: e.w, h: e.h, at: 0, views: views.map(([n, d]) => [n, new Uint8ClampedArray(d.buffer)]) }; $("look1").hidden = false; swap(0); }
     $("sub").textContent = e.complete ? "Received whole" : `Received in part, ${e.rows} of ${e.h} lines`;
-    const from = { ...runs.get(e.job) }; if (from.radio && cat?.khz) from.khz = cat.khz; if (!from.demo) { store(e, snr, from); if (from.time) say(`Kept below, with the cards of ${day(from.time)}.`); } else say("That was a simulated card, so it isn't kept. Yours will be.");
+    const from = { ...runs.get(e.job) }; if (from.radio && cat?.khz) from.khz = cat.khz; let kept = null; if (!from.demo) { kept = store(e, snr, from); if (from.time) say(`Kept below, with the cards of ${day(from.time)}.`); } else say("That was a simulated card, so it isn't kept. Yours will be.");
+    if (e.coming) coming.set(e.coming, { kept, on: both });
+  },
+  async enhanced(e) {                              // the view that is shown stays
+    const of = coming.get(e.card); coming.delete(e.card); if (!of) return;
+    if (both && both === of.on) { both.views.splice(1, 0, ["Enhanced", new Uint8ClampedArray(e.data.buffer)]); if (both.at) both.at++; }
+    if (of.kept) addEnhanced(await of.kept, e.data);
   },
   early() { say("Not enough has been heard yet to find the lines. Try again in a few seconds.", true); },
   progress(e) { if (!picture) $("done").style.setProperty("--at", e.at); },
@@ -64,10 +70,13 @@ const heard = {
   band(e) { lastBand = e; rain(e.col); },
 };
 let both = null;                                   // the last card in each of its versions
-const TELL = { Mended: "Mended: a small neural network, trained on simulated HF cards, made this picture out of what was heard. It can be wrong, so check a callsign in the other views.", Cleaned: "Cleaned: each dot is weighed against its neighbours and the other two colours, using only what was heard.", "As received": "As received: every dot on its own." };
+const coming = new Map();                          // cards whose enhanced picture is still being made
+const TELL = { Mended: "Mended: a small neural network, trained on simulated HF cards, made this picture out of what was heard. It can be wrong, so check a callsign in the other views.", Enhanced: "Enhanced: the mended picture, redrawn to look like a photograph. Fine detail in it is invented where little was heard, so never read a callsign from this view.", Cleaned: "Cleaned: each dot is weighed against its neighbours and the other two colours, using only what was heard.", "As received": "As received: every dot on its own." };
 /* Least error means a little soft: fine detail comes out true but faint. This
    strengthens it, and keeps each dot within reach of its neighbours, so that
-   edges get no halo. Not for the picture as received: there it is mostly noise. */
+   edges get no halo. Not for the picture as received, where it is mostly noise,
+   nor for the enhanced one, which has as much of it as a photograph. */
+const asItIs = (name) => name === "As received" || name === "Enhanced";
 function sharpen(d, w, h, much) {
   if (!much) return d; const out = new Uint8ClampedArray(d), k = 2.6 * much;
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) for (let c = 0; c < 3; c++) {
@@ -81,7 +90,7 @@ const fine = () => Number($("fine").value) / 100;
 { const v = keep.get("fine"); if (v) $("fine").value = v; $("bigfine").value = $("fine").value; }
 $("fine").oninput = () => { $("bigfine").value = $("fine").value; keep.set("fine", $("fine").value); if (both && !picture) swap(both.at); };
 $("bigfine").oninput = () => { $("fine").value = $("bigfine").value; keep.set("fine", $("fine").value); drawBig(); if (both && !picture) swap(both.at); };
-function swap(n) { both.at = n; const [name, d] = both.views[n]; pen.putImageData(new ImageData(name === "As received" ? d : sharpen(d, both.w, both.h, fine()), both.w, both.h), 0, 0); $("fine").disabled = name === "As received"; $("swap").textContent = name; $("swap").title = `${TELL[name]} Press for the next view.`; glow(); }
+function swap(n) { both.at = n; const [name, d] = both.views[n]; pen.putImageData(new ImageData(asItIs(name) ? d : sharpen(d, both.w, both.h, fine()), both.w, both.h), 0, 0); $("fine").disabled = asItIs(name); $("swap").textContent = name; $("swap").title = `${TELL[name]} Press for the next view.`; glow(); }
 $("swap").onclick = () => swap((both.at + 1) % both.views.length);
 function glow() { if (rowsIn > 0) aura.drawImage(card, 0, 0, card.width, rowsIn, 0, 0, 8, 6); }
 setInterval(() => { if (picture && !document.hidden) glow(); }, 1500);
@@ -586,14 +595,18 @@ let db = null, cards = [], shown = null;
 const table = (how) => db?.transaction("cards", how).objectStore("cards");
 { let ask; try { ask = indexedDB.open("postcard", 1); ask.onupgradeneeded = () => ask.result.createObjectStore("cards", { keyPath: "id" }); ask.onsuccess = () => { db = ask.result; const all = table("readonly").getAll(); all.onsuccess = () => { cards = [...cards, ...all.result.reverse()]; album(); }; }; } catch { /* kept until the page closes */ } }
 const freeId = (t) => { while (cards.some((c) => c.id === t) || gone.some((c) => c.id === t)) t++; return t; };
+const png = (d, { w, h, rows }) => { const c = document.createElement("canvas"); c.width = w; c.height = rows; c.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(d), w, h), 0, 0); return new Promise((r) => c.toBlob(r, "image/png")); };
 async function store(e, snr, from) {
-  const png = (d) => { const c = document.createElement("canvas"); c.width = e.w; c.height = e.rows; c.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(d), e.w, e.h), 0, 0); return new Promise((r) => c.toBlob(r, "image/png")); };
-  const views = []; for (const [name, d] of [["Mended", e.mended], ["Cleaned", e.tidy], ["As received", e.data]]) if (d) views.push({ name, blob: await png(d) });
+  const views = []; for (const [name, d] of [["Mended", e.mended], ["Cleaned", e.tidy], ["As received", e.data]]) if (d) views.push({ name, blob: await png(d, e) });
   const whole = from.sound ? new Uint8Array(await from.sound.arrayBuffer()) : e.sound; // a card's own file stays whole, however little of it was used now
   const id = freeId(from.time ?? Date.now()), item = { id, mode: e.mode, w: e.w, h: e.h, rows: e.rows, complete: e.complete, snr, khz: from.khz ?? null, source: from.source ?? "", blob: views[0].blob, views, again: from.again, net: e.mended ? from.net : undefined };
   item.sound = noted(whole, { TITLE: `SSTV ${e.mode}${item.khz ? `, ${item.khz} kHz` : ""}`, DATE: new Date(id).toISOString(), MODE: e.mode, ...(item.khz ? { KHZ: item.khz } : {}), COMMENT: "What hf-postcard heard of this card. Drop it on the page to decode it again." });
   cards.push(item); cards.sort((a, b) => b.id - a.id); album(item); const lost = () => say("There is no more room for cards in this browser. Save this one as PNG and FLAC, or delete others.", true);
   try { const t = table("readwrite"); if (t) { t.put(item); t.transaction.onabort = lost; } } catch { lost(); } return item;
+}
+async function addEnhanced(c, d) {                 // comes some seconds after the card
+  const blob = await png(d, c); c.views.splice(1, 0, { name: "Enhanced", blob }); if (shown === c && view) view++;
+  if (cards.includes(c)) { try { table("readwrite")?.put(c); } catch { /* there until the page closes */ } }
 }
 const when = (id) => new Date(id).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 const day = (id) => new Date(id).toLocaleDateString(undefined, { dateStyle: "medium" });
@@ -632,9 +645,9 @@ $("pickall").onclick = () => { picking = picking.size === cards.length ? new Set
 $("pickdrop").onclick = () => discard([...picking]);
 const viewsOf = (c) => c.views ?? [{ name: "Cleaned", blob: c.blob }, ...(c.heard ? [{ name: "As received", blob: c.heard }] : [])];
 let view = 0, bigRaw = null; const big = $("bigimg"), bigPen = big.getContext("2d", { willReadFrequently: true });
-function drawBig() { if (bigRaw) bigPen.putImageData(new ImageData(viewsOf(shown)[view].name === "As received" ? bigRaw.data : sharpen(bigRaw.data, bigRaw.width, bigRaw.height, fine()), bigRaw.width, bigRaw.height), 0, 0); }
+function drawBig() { if (bigRaw) bigPen.putImageData(new ImageData(asItIs(viewsOf(shown)[view].name) ? bigRaw.data : sharpen(bigRaw.data, bigRaw.width, bigRaw.height, fine()), bigRaw.width, bigRaw.height), 0, 0); }
 async function look2(n) {
-  const v = viewsOf(shown), of = shown; view = n % v.length; $("bigswap").textContent = v[view].name; $("bigswap").title = `${TELL[v[view].name]} Press for the next view. Save PNG saves the one shown.`; $("bigfine").disabled = v[view].name === "As received";
+  const v = viewsOf(shown), of = shown; view = n % v.length; $("bigswap").textContent = v[view].name; $("bigswap").title = `${TELL[v[view].name]} Press for the next view. Save PNG saves the one shown.`; $("bigfine").disabled = asItIs(v[view].name);
   const im = await createImageBitmap(v[view].blob); if (of !== shown) return; big.width = im.width; big.height = im.height; bigPen.drawImage(im, 0, 0); bigRaw = bigPen.getImageData(0, 0, im.width, im.height); drawBig();
 }
 $("bigswap").onclick = () => look2(view + 1);
@@ -647,7 +660,7 @@ $("big").onclose = quiet;
 $("shut").onclick = () => $("big").close(); $("big").onclick = (e) => { if (e.target === $("big")) $("big").close(); };
 const fileName = (c) => `sstv-${new Date(c.id).toISOString().slice(0, 16).replace(/[-:]/g, "").replace("T", "-")}Z-${c.mode.replace(/ /g, "")}`;
 function save(blob, name) { const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 9000); }
-$("save").onclick = async () => save(await new Promise((f) => big.toBlob(f, "image/png")), `${fileName(shown)}${{ "As received": "-received", Cleaned: "-cleaned" }[viewsOf(shown)[view].name] ?? ""}.png`);
+$("save").onclick = async () => save(await new Promise((f) => big.toBlob(f, "image/png")), `${fileName(shown)}${{ "As received": "-received", Cleaned: "-cleaned", Enhanced: "-enhanced" }[viewsOf(shown)[view].name] ?? ""}.png`);
 $("flac").onclick = () => save(shown.sound, `${fileName(shown)}.flac`);
 $("drop").onclick = () => { $("big").close(); discard([shown]); };
 
@@ -664,7 +677,7 @@ $("netfile").onchange = () => { if ($("netfile").files[0]) bring($("netfile").fi
 /* On a thread of its own, so that the radio is still listened to. The new
    card stands beside the old one: which is better is for the eye to say. */
 async function decodeAgain(c, mode, given, tell) {
-  const { samples, rate } = await samplesOf(c.sound), was = Object.values(MODES).find((m) => m.name === c.mode)?.id ?? "", w = new Worker(new URL("worker.js", import.meta.url), { type: "module" }); let snr = 0, card = null;
+  const { samples, rate } = await samplesOf(c.sound), was = Object.values(MODES).find((m) => m.name === c.mode)?.id ?? "", w = new Worker(new URL("worker.js", import.meta.url), { type: "module" }); let snr = 0, card = null, more = 0, over = false;
   try {
     return await new Promise((done, no) => {
       w.onerror = (e) => no(new Error(e.message || "The decoder stopped.")); w.onmessage = async ({ data: e }) => {
@@ -672,8 +685,9 @@ async function decodeAgain(c, mode, given, tell) {
         else if (e.type === "failed") no(new Error(e.why)); else if (e.type === "nonet") no(new Error(`${given.name} isn't a network that this page can use.`));
         else if (e.type === "progress") tell(e.at); else if (e.type === "sync") snr = e.snr;
         // Of more than one card in it, the first is the one: the others are its echo in the noise.
-        else if (e.type === "end" && e.data) card ??= store(e, snr, { source: c.source, khz: c.khz, time: c.id, sound: c.sound, again: Date.now(), net: given?.name });
-        else if (e.type === "done") done(await card);
+        else if (e.type === "end" && e.data && !card) { more = e.coming; card = store(e, snr, { source: c.source, khz: c.khz, time: c.id, sound: c.sound, again: Date.now(), net: given?.name }); }
+        else if (e.type === "enhanced" && e.card === more) { await addEnhanced(await card, e.data); more = 0; if (over) done(await card); }
+        else if (e.type === "done") { over = true; if (more) tell(2); else done(await card); }
       };
     });
   } finally { w.terminate(); }
@@ -681,7 +695,7 @@ async function decodeAgain(c, mode, given, tell) {
 $("again").onclick = async () => {
   const c = shown, given = nets[$("asnet").value], here = () => shown === c && $("big").open, tell = (t, problem) => { if (here()) tapeSay(t, problem); }; $("again").disabled = true; tell("Decoding…");
   try {
-    const card = await decodeAgain(c, $("asmode").value, given, (at) => tell(at < 1 ? `Decoding… ${Math.round(100 * at)}%` : "Cleaning the picture…"));
+    const card = await decodeAgain(c, $("asmode").value, given, (at) => tell(at < 1 ? `Decoding… ${Math.round(100 * at)}%` : at < 2 ? "Cleaning the picture…" : "Enhancing the picture…"));
     if (!card) tell("No picture was found in the sound with these settings.", true); else if (here()) { show(card); tapeSay(`This is the new one. The card from before is kept beside it.${given && !card.net ? ` ${given.name} had no part in it: networks mend only modes that send red, green and blue, such as Scottie and Martin.` : ""}`); }
   } catch (e) { tell(e.message, true); $("asnet").value = ""; }
   $("again").disabled = false;
