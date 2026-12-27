@@ -6,7 +6,8 @@
 //! stand beside the picture as cleaned and as received and how far each dot can
 //! be trusted. The body works on all that at half the size, for the picture at
 //! large; four layers after it work at full size, for what is fine. Both say
-//! what to add to the cleaned picture.
+//! what to add to the cleaned picture; or, in a network trained that way, to
+//! the picture as received.
 //!
 //! The trainer (crates/train) has the same network in Burn; a test there holds
 //! the two together. A network from before, which has only the pictures to go
@@ -49,6 +50,8 @@ pub struct Mender {
     /// width, its blocks, and the heads of its attention.
     pub widths: [usize; 4],
     conformer: bool,
+    /// It says what to add to the picture as received, not to the cleaned one.
+    received: bool,
     /// The widths of the two layers that hear, and of those that work at full
     /// size; none in a network from before.
     ears: Option<([usize; 2], usize)>,
@@ -454,14 +457,15 @@ impl Mender {
         let version = *list(head, "postcard_net")?.first()? as u8;
         let ears = match version {
             1 => None,
-            2 | 3 => Some((list(head, "ears")?.iter().map(|&n| n as usize).collect::<Vec<_>>().try_into().ok()?, *list(head, "fine")?.first()? as usize)),
+            2..=5 => Some((list(head, "ears")?.iter().map(|&n| n as usize).collect::<Vec<_>>().try_into().ok()?, *list(head, "fine")?.first()? as usize)),
             _ => return None,
         };
         let widths = four(head)?;
         let (layers, rest) = layers(head, rest)?;
-        let whole = layers.len() == match version { 1 => 52, 2 => 64, _ => 30 + 35 * widths[2] };
+        let conformer = version % 2 == 1 && version > 1;
+        let whole = layers.len() == match version { 1 => 52, _ if conformer => 30 + 35 * widths[2], _ => 64 };
         let flow = if rest.is_empty() { None } else { Some(Flow::from_bytes(rest)?) };
-        whole.then_some(Self { widths, conformer: version == 3, ears, sharp: *list(head, "sharp")?.first()? as f32, layers, flow })
+        whole.then_some(Self { widths, conformer, received: version > 3, ears, sharp: *list(head, "sharp")?.first()? as f32, layers, flow })
     }
 
     /// The card as the network makes it out. `cleaned` and `received` are RGBA.
@@ -503,7 +507,7 @@ impl Mender {
             }
             more = add(more, &conv(&x, 3, 1, next(), next()));
         }
-        let mut out = cleaned.to_vec();
+        let mut out = if self.received { received } else { cleaned }.to_vec();
         for (i, dot) in out.chunks_exact_mut(4).enumerate() {
             for c in 0..3 {
                 let more = 127.5 * more.v[(c * high + i / w) * wide + i % w];

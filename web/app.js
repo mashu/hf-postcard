@@ -687,7 +687,7 @@ let nets = [], own = "", using = keep.get("net") ?? "", shelf = null; const NOT 
 const shelve = (how) => { try { const t = shelf?.transaction("nets", "readwrite"); if (t) { how(t.objectStore("nets")); t.onabort = () => say("There is no room to keep this network in the browser. It stays until the page is closed.", true); } } catch { /* there until the page closes */ } };
 function kindOf(bytes) {                           // what is in the file, or nothing if it is none
   try {
-    const end = bytes.indexOf(10) + 1, head = JSON.parse(new TextDecoder().decode(bytes.subarray(0, end))), whole = end + 2 * head.sizes.reduce((a, b) => a + b, 0), kind = [, "U-Net", "U-Net", "Conformer"][head.postcard_net];
+    const end = bytes.indexOf(10) + 1, head = JSON.parse(new TextDecoder().decode(bytes.subarray(0, end))), whole = end + 2 * head.sizes.reduce((a, b) => a + b, 0), kind = [, "U-Net", "U-Net", "Conformer", "U-Net from Received", "Conformer from Received"][head.postcard_net];
     return kind && bytes.length >= whole ? kind + (bytes.length > whole ? " + Enhanced" : "") : "";
   } catch { return ""; }
 }

@@ -206,7 +206,7 @@ pub fn train(args: &Args) -> Result<(), String> {
 /// Can this device train the flow? As for the networks: first small and against the processor, then at full size.
 pub fn try_out(args: &Args, on: &Device, plain: &Device, made_up: impl Fn(&mut Rng, usize, usize, usize) -> Pieces) -> Result<(), String> {
     let levels = Levels { off: (0..LEVELS[0] * LEVELS[1]).map(|i| 0.2 - 0.001 * i as f32).collect(), noise: 0.5 };
-    let (widths, small) = (usual(Kind::UNet), Widths { kind: Kind::UNet, ears: [8, 4], net: [8, 12, 16, 20], fine: 8 });
+    let (widths, small) = (usual(Kind::UNet), Widths { kind: Kind::UNet, received: false, ears: [8, 4], net: [8, 12, 16, 20], fine: 8 });
     let weights = (Net::new(small, Weights::Fresh, plain).weights(), Flow::new(small.net, Weights::Fresh, plain).weights());
     let [here, there] = [plain, on].map(|on| {
         let inner = on.clone().inner();
@@ -247,7 +247,7 @@ mod tests {
     use super::*;
     use postcard_core::Mender;
 
-    const SMALL: Widths = Widths { kind: Kind::UNet, ears: [8, 4], net: [8, 12, 16, 20], fine: 8 };
+    const SMALL: Widths = Widths { kind: Kind::UNet, received: false, ears: [8, 4], net: [8, 12, 16, 20], fine: 8 };
 
     /// The flow in Burn, here, and the one the page runs, in the core; both from one file.
     #[test]

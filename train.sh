@@ -21,6 +21,10 @@
 #                                 a folder of WAV files (16 bits) without a picture
 #                                 on them, USB, about 14.230 MHz, some minutes each
 #     MORE=1 ./train.sh ...       40 000 more photographs (6 GB)
+#     START=received ./train.sh unet
+#                                 a network that corrects the picture as received
+#                                 and not the cleaned one, to compare the two:
+#                                 data/unet-received.net and .log
 #
 # What it does: it tries the graphics card with both kinds, fetches photographs,
 # sends them over made-up HF paths, receives them with Postcard's own receiver,
@@ -34,7 +38,11 @@
 set -eu
 cd "$(dirname "$0")"
 kind=${1:-}
-case $kind in unet | conformer | both | flow) ;; *) sed -n '2,24s/^# \{0,1\}//p' train.sh; exit 1 ;; esac
+case $kind in unet | conformer | both | flow) ;; *) sed -n '2,28s/^# \{0,1\}//p' train.sh; exit 1 ;; esac
+export START="${START:-cleaned}"
+case $START in cleaned | received) ;; *) echo "START=$START: cleaned or received was expected"; exit 1 ;; esac
+name=$kind
+[ "$START" = cleaned ] || [ "$kind" = flow ] || name=$kind-received
 trap '' HUP
 if [ "$kind" = both ]; then
     ./train.sh unet || true
@@ -42,16 +50,16 @@ if [ "$kind" = both ]; then
 fi
 if [ -z "${LOGGED:-}" ]; then
     mkdir -p data
-    LOGGED=1 ./train.sh "$kind" 2>&1 | tee -a "data/$kind.log"
+    LOGGED=1 ./train.sh "$kind" 2>&1 | tee -a "data/$name.log"
     exit
 fi
 
 HOURS=${HOURS:-4} CARDS=${CARDS:-2000} HELD=${HELD:-120} DEVICE=${DEVICE:-cuda} BATCH=${BATCH:-8 4} NOISE=${NOISE:-} MORE=${MORE:-}
-NET=data/$kind.net
+NET=data/$name.net KINDS="unet conformer unet-received conformer-received"
 say() { echo "$(date '+%F %H:%M')  $*"; }
 fail() { say "STOPPED: $*"; exit 1; }
-say "$kind, for $HOURS hours"
-[ "$kind" != flow ] || [ -f data/unet.net ] || [ -f data/conformer.net ] || fail "the flow goes on from a trained network, and there is none yet: ./train.sh both"
+say "$name, for $HOURS hours"
+[ "$kind" != flow ] || ls data | grep -qE '^(unet|conformer)(-received)?\.net$' || fail "the flow goes on from a trained network, and there is none yet: ./train.sh both"
 
 # What would go wrong is to go wrong now, while someone is looking.
 [ -d "$HOME/.cargo/bin" ] && PATH=$PATH:$HOME/.cargo/bin
@@ -135,7 +143,7 @@ fi
 sort=2
 if [ "$(cat data/sort 2> /dev/null)" != $sort ]; then
     rm -f data/train/*.card data/val/*.card
-    for net in data/unet.net data/conformer.net data/flow.net; do [ ! -f "$net" ] || mv "$net" "$net.before"; done
+    for net in $KINDS flow; do [ ! -f "data/$net.net" ] || mv "data/$net.net" "data/$net.net.before"; done
     echo $sort > data/sort
 fi
 say "making the cards. The processor does that; the graphics card is idle until \"training\""
@@ -144,7 +152,7 @@ rm -f data/train/*.new data/val/*.new
 "$train" cards --photos data/photos/train --out data/train --count "$CARDS" ${NOISE:+--noise "$NOISE"} 9>&-
 exec 9>&-
 # New ones for old, one a second, while the network trains.
-nice -n 10 "$train" cards --photos data/photos/train --out data/train --count "$CARDS" --renew yes ${NOISE:+--noise "$NOISE"} > "data/$kind-cards.log" 2>&1 &
+nice -n 10 "$train" cards --photos data/photos/train --out data/train --count "$CARDS" --renew yes ${NOISE:+--noise "$NOISE"} > "data/$name-cards.log" 2>&1 &
 maker=$!
 trap 'kill $maker ${watcher:-} 2> /dev/null || true' EXIT
 trap 'exit 1' INT TERM
@@ -169,12 +177,12 @@ learn() { # until when, the file to write and to go on from, and what postcard-t
     done
 }
 if [ "$kind" != flow ]; then
-    learn "$end" "$NET" train --net "$kind"
+    learn "$end" "$NET" train --net "$kind" --start "$START"
 else
-    # The better of the two, and which one that was the last time.
-    better() { for net in unet conformer; do [ ! -f data/$net.net ] || echo "$("$train" score --net data/$net.net --val data/val | awk '$1 == "all" { print $5 }') $net"; done | sort -rn | head -n 1 | cut -d' ' -f2; }
+    # The best there is, and which one that was the last time.
+    better() { for net in $KINDS; do [ ! -f data/$net.net ] || echo "$("$train" score --net data/$net.net --val data/val | awk '$1 == "all" { print $5 }') $net"; done | sort -rn | head -n 1 | cut -d' ' -f2; }
     best=$(better)
-    [ -n "$best" ] || fail "neither network could be read"
+    [ -n "$best" ] || fail "none of the networks could be read"
     say "the flow goes on from data/$best.net"
     this="$best $(cksum < "data/$best.net")"
     if [ "$(cat data/flow.from 2> /dev/null)" != "$this" ]; then
@@ -182,7 +190,7 @@ else
         say "first a quarter of the time for that network, by the squared error"
         rm -f data/flow.from
         cp "data/$best.net" data/mean.net
-        learn $((now + (end - now) / 4)) data/mean.net train --loss square --rate 0.0002 --net "$best"
+        learn $((now + (end - now) / 4)) data/mean.net train --loss square --rate 0.0002 --net "${best%-received}"
         echo "$this" > data/flow.from
         say "and now the flow"
     fi
@@ -192,7 +200,8 @@ kill $maker 2> /dev/null || true
 
 echo
 say "RESULTS, $device, $batch pieces at a time"
-for net in models/postcard.net data/unet.net data/conformer.net data/flow.net; do
+for net in models/postcard $(printf 'data/%s ' $KINDS flow); do
+    net=$net.net
     [ -f "$net" ] || continue
     echo; echo "$net:"
     "$train" score --net "$net" --val data/val

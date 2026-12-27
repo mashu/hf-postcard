@@ -60,6 +60,8 @@ Each takes 4 hours, and half an hour more the first time; `./train.sh both` does
 
 The script fetches 5000 photographs (COCO 2017, 0.8 GB), puts callsigns and lettering on them, sends them over simulated HF paths (fading, echoes that shift parts of lines, noise, static crashes, Morse, other stations, a pumping AGC, uneven clocks, sound lost or played twice), receives them with Postcard's own receiver, and trains while new cards replace old ones. Started again, it goes on from the best so far. `HOURS=8 ./train.sh unet` trains for longer.
 
+A network is given the sound and the card both cleaned and as received, and corrects the cleaned one. `START=received ./train.sh unet` trains one that corrects the card as received, and writes `data/unet-received.net` and `.log`; the U-Net in `data/unet.net` stays as it is. Give both the same hours, and compare them at the end of the log.
+
 The graphics card trains, through CUDA; only NVIDIA's driver is needed for that, no toolkit. The processor makes the cards: until the log says "training" it is fully busy and the graphics card idle, and from then on it is only partly busy.
 
 It learns your own band's noise from recordings without a picture on them, as WAV files in a folder: `NOISE=~/band ./train.sh unet`. The rest is explained in [train.sh](train.sh).
@@ -81,7 +83,7 @@ The network's picture is its best guess, and where little was heard that is soft
 ./train.sh flow
 ```
 
-It takes the better of the two, trains a copy of it a little further, and then the second network behind it. `data/flow.net` holds both. With that file the page has one view more, *Enhanced*, some seconds after the card has ended; the mended picture stays the one shown first.
+It takes the best of them, trains a copy of it a little further, and then the second network behind it. `data/flow.net` holds both. With that file the page has one view more, *Enhanced*, some seconds after the card has ended; the mended picture stays the one shown first.
 
 **What the enhanced view adds is likely, not heard.** It is for looking at: read callsigns from the other views. How far it may go depends on how well each dot was heard, so that little changes where the sound was clear.
 
