@@ -14,12 +14,12 @@ use crate::modes::{Kind, Scan};
 use crate::picture::{Picture, TONES, Windows, brightness, colour};
 
 // Set by measurement, on simulated cards and real ones.
-const SLOPE: f32 = 3.0;
-const MOST: f32 = 60.0;
+const SLOPE: i16 = 3;
+const MOST: i16 = 60;
 const WEIGHT: f64 = 1.6;
 const CAP: f64 = 120.0;
 /// Where the other two colours are even, a difference costs this much more.
-const ALIKE: f32 = 4.0;
+const ALIKE: i16 = 4;
 const EVEN: i32 = 25;
 const STRETCH: f64 = 1.5;
 const REACH: f64 = 0.06;
@@ -102,23 +102,28 @@ fn heard_as(p: &Picture, band: &Baseband, windows: &Windows, rows: &[(usize, Sca
     Heard { costs, trust, rows: rows.len() }
 }
 
-type Path = [f32; TONES];
+type Path = [i16; TONES];
 
 /// One step along a direction: from what the path cost at the dot before.
 #[inline]
-fn follow(cost: &[u8], from: &Path, more: f32, sum: &mut [f32]) -> Path {
+fn follow(cost: &[u8; TONES], from: &Path, more: i16, sum: &mut [i16; TONES]) -> Path {
     let (slope, most) = (SLOPE * more, MOST * more);
-    let low = from.iter().copied().fold(f32::INFINITY, f32::min);
+    let low = from.iter().copied().fold(i16::MAX, i16::min);
     let mut m = *from;
-    for d in 1..TONES {
-        m[d] = m[d].min(m[d - 1] + slope);
+    // The least of all within 31 brightnesses, by steps of 1, 2, 4, 8 and 16,
+    // which the compiler does many at once; those 20 away are at the most anyway.
+    for far in [1, 2, 4, 8, 16] {
+        let (was, price) = (m, slope * far as i16);
+        for d in 0..TONES - far {
+            m[d] = m[d].min(was[d + far] + price);
+        }
+        for d in 0..TONES - far {
+            m[d + far] = m[d + far].min(was[d] + price);
+        }
     }
-    for d in (0..TONES - 1).rev() {
-        m[d] = m[d].min(m[d + 1] + slope);
-    }
-    let mut to = [0f32; TONES];
+    let mut to = [0; TONES];
     for d in 0..TONES {
-        to[d] = f32::from(cost[d]) + (m[d] - low).min(most);
+        to[d] = i16::from(cost[d]) + (m[d] - low).min(most);
         sum[d] += to[d];
     }
     to
@@ -128,14 +133,14 @@ fn follow(cost: &[u8], from: &Path, more: f32, sum: &mut [f32]) -> Path {
 /// are the other two colours: red, green and blue change at the same places.
 fn agree(heard: &Heard, w: usize, others: Option<[&[u8]; 2]>) -> Vec<u8> {
     let (h, costs) = (heard.rows, &heard.costs);
-    let mut sums = vec![0f32; w * h * TONES];
-    let cost = |i: usize| &costs[i * TONES..][..TONES];
+    let (costs, _) = costs.as_chunks::<TONES>();
+    let mut sums = vec![[0i16; TONES]; w * h];
     let more = |a: usize, b: usize| match others {
         Some(planes) if planes.iter().all(|p| (i32::from(p[a]) - i32::from(p[b])).abs() < EVEN) => ALIKE,
-        _ => 1.0,
+        _ => 1,
     };
-    let begin = |i: usize, sum: &mut [f32]| -> Path {
-        let path = std::array::from_fn(|d| f32::from(costs[i * TONES + d]));
+    let begin = |i: usize, sum: &mut Path| -> Path {
+        let path = costs[i].map(i16::from);
         sum.iter_mut().zip(&path).for_each(|(s, p)| *s += p);
         path
     };
@@ -145,33 +150,33 @@ fn agree(heard: &Heard, w: usize, others: Option<[&[u8]; 2]>) -> Vec<u8> {
             let mut before = 0;
             for x in 0..w {
                 let i = y * w + if back { w - 1 - x } else { x };
-                let sum = &mut sums[i * TONES..][..TONES];
+                let sum = &mut sums[i];
                 path = Some(match &path {
                     None => begin(i, sum),
-                    Some(from) => follow(cost(i), from, more(i, before), sum),
+                    Some(from) => follow(&costs[i], from, more(i, before), sum),
                 });
                 before = i;
             }
         }
     }
-    let (mut past, mut now) = (vec![[0f32; TONES]; w], vec![[0f32; TONES]; w]);
+    let (mut past, mut now) = (vec![[0; TONES]; w], vec![[0; TONES]; w]);
     for up in [false, true] {
         for across in [-1isize, 0, 1] {
             for j in 0..h {
                 let y = if up { h - 1 - j } else { j };
                 for x in 0..w {
                     let i = y * w + x;
-                    let sum = &mut sums[i * TONES..][..TONES];
+                    let sum = &mut sums[i];
                     now[x] = match x.checked_add_signed(-across).filter(|&px| j > 0 && px < w) {
                         None => begin(i, sum),
-                        Some(px) => follow(cost(i), &past[px], more(i, (if up { y + 1 } else { y - 1 }) * w + px), sum),
+                        Some(px) => follow(&costs[i], &past[px], more(i, (if up { y + 1 } else { y - 1 }) * w + px), sum),
                     };
                 }
                 std::mem::swap(&mut past, &mut now);
             }
         }
     }
-    sums.chunks_exact(TONES).map(|s| {
+    sums.iter().map(|s| {
         let t = (1..TONES).fold(0, |t, d| if s[d] < s[t] { d } else { t });
         let (mut a, mut b) = (0f64, 0f64);
         for d in t.saturating_sub(4)..=(t + 4).min(TONES - 1) {

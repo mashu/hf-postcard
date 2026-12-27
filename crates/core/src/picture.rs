@@ -300,11 +300,26 @@ impl Picture {
         };
         let mut top = (-1f64, 0f64, 0f64);
         let (reach, tilt) = ((about / step as f64).floor() as i64, if n < 6 { 0 } else { (far / step as f64).floor() as i64 });
-        for a in -reach..=reach {
-            for d in -tilt..=tilt {
-                let v = value(a as f64, d as f64);
+        // All shifts of one slope at once: they look at the rows side by side.
+        let shifts = (2 * reach + 1) as usize;
+        let mut sums = vec![0f64; shifts];
+        for d in -tilt..=tilt {
+            sums.fill(0.0);
+            for (k, row) in seen.chunks_exact(places).enumerate() {
+                let x = (middle as i64 - reach) as f64 + d as f64 / (n - 1) as f64 * k as f64;
+                let (g, i) = ((x - x.floor()) as f32, x.floor() as i64);
+                if i < 0 || i as usize + 1 >= places {
+                    continue;
+                }
+                let row = &row[i as usize..];
+                for (sum, pair) in sums.iter_mut().zip(row.windows(2)) {
+                    *sum += f64::from(pair[0] * (1.0 - g) + pair[1] * g);
+                }
+            }
+            for (a, sum) in sums.iter().enumerate() {
+                let v = sum / n as f64 - 0.03 * (d as f64 * step as f64).abs() / (far + 1.0);
                 if v > top.0 {
-                    top = (v, a as f64, d as f64);
+                    top = (v, (a as i64 - reach) as f64, d as f64);
                 }
             }
         }
@@ -575,13 +590,15 @@ impl Picture {
         (y, rows)
     }
 
-    /// Everything so far, with what is known now.
-    pub fn again(&mut self, band: &mut Baseband, windows: &Windows) {
+    /// Everything so far, with what is known now; drawn only if there are windows for it.
+    pub fn again(&mut self, band: &mut Baseband, windows: Option<&Windows>) {
         for k in 0..self.line {
             self.measure(band, k);
         }
-        for k in 0..self.line {
-            self.draw(band, windows, k);
+        if let Some(windows) = windows {
+            for k in 0..self.line {
+                self.draw(band, windows, k);
+            }
         }
         self.drawn_with = Some(DrawnWith { t0: self.t0, slope: self.slope, offset: self.offset, flip: self.flipped(), jumps: self.jumps.clone() });
     }

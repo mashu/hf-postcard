@@ -16,3 +16,10 @@ unused_must_use = "deny"
 opt-level = 3
 lto = true
 codegen-units = 1
+
+# In one piece also where the rest is built in many, as train.sh does to save
+# time: cut up, the inner loops are not inlined, and the receiver takes 2.5 times as long.
+[profile.release.package.postcard-core]
+codegen-units = 1
+[profile.release.package.postcard-train]
+codegen-units = 1

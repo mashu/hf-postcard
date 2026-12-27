@@ -95,6 +95,8 @@ pub struct Receiver {
     chosen: Option<&'static Mode>,
     quiet: f64,
     hann: Vec<f32>,
+    /// Whether someone is looking on.
+    live: bool,
 }
 
 impl Default for Receiver {
@@ -109,7 +111,14 @@ impl Receiver {
             band: Baseband::new(), windows: Windows::new(), events: Vec::new(), spec: vec![0.0; RING * BINS], hop: 0, best: None, deaf: 0,
             pulses: vec![0.0; KEPT], pulses_at: 0, free: 0, asked: 0, picture: None, chosen: None, quiet: 1e-9,
             hann: (0..240).map(|i| (0.5 - 0.5 * (TAU * f64::from(i) / 240.0).cos()) as f32).collect(),
+            live: true,
         }
+    }
+    /// For sound of one picture that nobody looks on at: it is drawn once, at
+    /// the end, there is no waterfall, and no other picture is listened for
+    /// meanwhile. The card is the same, in half the time.
+    pub fn unseen() -> Self {
+        Self { live: false, ..Self::new() }
     }
 
     /// Audio, one channel at `rate` samples a second, in pieces of any length.
@@ -154,10 +163,14 @@ impl Receiver {
 
     /// Each 5 ms of signal.
     fn step(&mut self) {
-        self.header();
+        if self.live || self.picture.is_none() {
+            self.header();
+        }
         if self.band.have % 300 == 0 {
             self.pulse();
-            self.look();
+            if self.live {
+                self.look();
+            }
         }
         if self.picture.is_some() {
             self.lines();
@@ -341,14 +354,18 @@ impl Receiver {
                 p.flip += if k % 2 == 1 { -lean } else { lean };
             }
             p.line += 1;
-            let (y, rows) = p.draw(&self.band, &self.windows, k);
-            self.rows(&p, y, rows);
+            if self.live {
+                let (y, rows) = p.draw(&self.band, &self.windows, k);
+                self.rows(&p, y, rows);
+            }
             let n = p.line;
             if (n == 4 || n == 8 || n % 16 == 0) && !(p.joined && n < p.known) {
                 p.settle(&mut self.band, n);
                 if p.moved() {
-                    p.again(&mut self.band, &self.windows);
-                    self.rows(&p, 0, n * mode.rows);
+                    p.again(&mut self.band, self.live.then_some(&self.windows));
+                    if self.live {
+                        self.rows(&p, 0, n * mode.rows);
+                    }
                 }
             }
             if n % 4 == 0 || mode.period > 400.0 {
@@ -368,7 +385,7 @@ impl Receiver {
         let Some(mut p) = self.picture.take() else { return };
         if p.line >= 8 {
             p.settle(&mut self.band, p.line);
-            p.again(&mut self.band, &self.windows);
+            p.again(&mut self.band, Some(&self.windows));
             self.rows(&p, 0, p.line * p.mode.rows);
             let mut shares = p.shares.clone();
             shares.sort_by(f64::total_cmp);

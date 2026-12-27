@@ -6,8 +6,8 @@
 #     ./train.sh conformer        4 hours, log in data/conformer.log
 #     ./train.sh both             one after the other, for a night
 #
-# Everything needed is fetched and made the first time, which takes about an
-# hour more. The log ends with how good the network has become, beside the
+# Everything needed is fetched and made the first time, which takes about half
+# an hour more. The log ends with how good the network has become, beside the
 # others there are. Closing the terminal does not stop it, Ctrl-C does; started
 # again, it goes on from the best so far.
 #
@@ -24,7 +24,7 @@
 # photographs count too: put them in data/photos/train.
 #
 # Needs Linux (or WSL 2), Rust, a C++ compiler, curl, unzip, the NVIDIA driver
-# (525 or later), and 21 GB on the disk, an SSD if possible. The CUDA toolkit is
+# (525 or later), and 12 GB on the disk, an SSD if possible. The CUDA toolkit is
 # not needed, and an old one does no harm.
 set -eu
 cd "$(dirname "$0")"
@@ -62,8 +62,8 @@ case $DEVICE in cuda*)
     if [ "$driver" -ge 570 ]; then export CUDARC_CUDA_VERSION=12080; else export CUDARC_CUDA_VERSION=12000; fi ;;
 esac
 
-need=$((CARDS * 8 / 1024 + 6 + ${MORE:+13} + 0 - $(du -sk data | cut -f1) / 1048576)) free=$(($(df -Pk data | awk 'NR == 2 { print $4 }') / 1048576))
-[ "$free" -ge "$need" ] || fail "$need GB of free disk are needed, $free are there; CARDS=1000 needs 8 less"
+need=$((CARDS * 3 / 1024 + 6 + ${MORE:+13} + 0 - $(du -sk data | cut -f1) / 1048576)) free=$(($(df -Pk data | awk 'NR == 2 { print $4 }') / 1048576))
+[ "$free" -ge "$need" ] || fail "$need GB of free disk are needed, $free are there; CARDS=1000 needs 3 less"
 
 # If both kinds are started at once, one gets everything ready and the other waits.
 exec 9> data/lock
@@ -136,7 +136,7 @@ rm -f data/train/*.new data/val/*.new
 "$train" cards --photos data/photos/val --out data/val --count "$HELD" --seed 99 ${NOISE:+--noise "$NOISE"} 9>&-
 "$train" cards --photos data/photos/train --out data/train --count "$CARDS" ${NOISE:+--noise "$NOISE"} 9>&-
 exec 9>&-
-# New ones for old, while the network trains.
+# New ones for old, one a second, while the network trains.
 nice -n 10 "$train" cards --photos data/photos/train --out data/train --count "$CARDS" --renew yes ${NOISE:+--noise "$NOISE"} > "data/$kind-cards.log" 2>&1 &
 maker=$!
 trap 'kill $maker ${watcher:-} 2> /dev/null || true' EXIT

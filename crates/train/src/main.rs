@@ -14,7 +14,7 @@
 //! made-up HF paths and receives them with Postcard's own receiver. With
 //! `--noise` half of them get the noise of a real band, from recordings (WAV)
 //! with no picture on them. With `--renew yes` it goes on replacing cards until
-//! it is stopped, so that a long training does not learn them by heart.
+//! it is stopped, one a second, so that a long training does not learn them by heart.
 //!
 //! The network kept is the one that did best on the held-out cards; make those
 //! with photographs that are not in the training set. `score` runs the very code
@@ -28,10 +28,9 @@
 mod cards;
 mod file;
 mod net;
+mod stored;
 
 use std::collections::HashMap;
-use std::fs::File;
-use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, sync_channel};
 use std::time::Instant;
@@ -47,8 +46,6 @@ use postcard_core::{Evidence, Mender};
 
 const W: usize = 320;
 const H: usize = 256;
-/// Bytes in a card's file.
-const SIZE: usize = (12 + 3 * EARS) * W * H + 4;
 
 pub struct Rng(pub u64);
 impl Rng {
@@ -72,7 +69,7 @@ fn cores() -> usize { std::thread::available_parallelism().map_or(1, usize::from
 /// The cards in a folder.
 fn cards(dir: &str) -> Result<Vec<PathBuf>, String> {
     let found = std::fs::read_dir(dir).map_err(|e| format!("{dir}: {e}"))?.flatten();
-    let mut paths: Vec<PathBuf> = found.filter(|f| f.metadata().is_ok_and(|m| m.len() == SIZE as u64)).map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == "card")).collect();
+    let mut paths: Vec<PathBuf> = found.map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == "card")).collect();
     paths.sort();
     if paths.is_empty() { return Err(format!("no cards in {dir}: make some with `postcard-train cards`")); }
     Ok(paths)
@@ -85,21 +82,15 @@ impl Pieces {
     fn new(h: usize, w: usize) -> Self { Self { h, w, ..Self::default() } }
     /// Reads no more of the card than it needs: they are too large to keep all of them at hand.
     fn add(&mut self, path: &Path, top: usize, left: usize) -> std::io::Result<()> {
-        let (file, h, w) = (File::open(path)?, self.h, self.w);
-        let mut bytes = vec![0u8; h * 3 * EARS * W];
-        for plane in 0..12 {
-            let some = &mut bytes[..h * W];
-            file.read_exact_at(some, ((plane * H + top) * W) as u64)?;
+        let (part, h, w) = (stored::read(path, top, self.h)?, self.h, self.w);
+        for (plane, rows) in part.pictures.chunks_exact(h * W).enumerate() {
             let into = if plane < 3 { &mut self.sent } else { &mut self.pictures };
-            for row in some.chunks_exact(W) { into.extend(row[left..left + w].iter().map(|&v| f32::from(v) / 127.5 - 1.0)); }
+            for row in rows.chunks_exact(W) { into.extend(row[left..left + w].iter().map(|&v| f32::from(v) / 127.5 - 1.0)); }
         }
-        file.read_exact_at(&mut bytes, (12 * W * H + top * 3 * EARS * W) as u64)?;
         for ear in 0..3 * EARS {
-            for row in bytes.chunks_exact(3 * EARS * W) { self.sound.extend(row[ear * W + left..][..w].iter().map(|&v| scaled(ear % EARS, v))); }
+            for row in part.sound.chunks_exact(3 * EARS * W) { self.sound.extend(row[ear * W + left..][..w].iter().map(|&v| scaled(ear % EARS, v))); }
         }
-        let mut dot = [0; 4];
-        file.read_exact_at(&mut dot, SIZE as u64 - 4)?;
-        self.dot.push(f32::from_le_bytes(dot));
+        self.dot.push(part.dot);
         self.count += 1;
         Ok(())
     }
@@ -118,7 +109,7 @@ impl Pieces {
 /// Threads that keep batches ready, so that the graphics card need not wait.
 /// Cards that have come since, or have been replaced, are found as they go.
 fn read_ahead(dir: &str, size: usize, readers: usize, seed: u64) -> Receiver<Pieces> {
-    let (give, take) = sync_channel(2 * readers);
+    let (give, take) = sync_channel(readers);
     for reader in 0..readers {
         let (give, dir, mut rng) = (give.clone(), dir.to_string(), Rng(seed.wrapping_mul(1000).wrapping_add(reader as u64)));
         std::thread::spawn(move || {
@@ -190,13 +181,9 @@ fn score_as_the_page(net: &Path, held: &[PathBuf]) -> Result<(), String> {
     let n = W * H;
     // How close, in dB, and then what `aside` tells.
     let one = |path: &PathBuf| -> std::io::Result<[f64; 8]> {
-        let card = std::fs::read(path)?;
+        let stored::Part { pictures: card, sound, dot } = stored::read(path, 0, H)?;
         let rgba = |p: usize| (0..n).flat_map(|i| [card[p * n + i], card[(p + 1) * n + i], card[(p + 2) * n + i], 255]).collect::<Vec<u8>>();
-        let evidence = Evidence {
-            trust: [9, 10, 11].map(|p| card[p * n..(p + 1) * n].to_vec()),
-            sound: card[12 * n..SIZE - 4].to_vec(),
-            dot: f32::from_le_bytes([card[SIZE - 4], card[SIZE - 3], card[SIZE - 2], card[SIZE - 1]]),
-        };
+        let evidence = Evidence { trust: [9, 10, 11].map(|p| card[p * n..(p + 1) * n].to_vec()), sound, dot };
         let (sent, cleaned, received) = (rgba(0), rgba(3), rgba(6));
         let decoded = net.mend(&cleaned, &received, &evidence, W, H);
         let pictures = [&received[..], &cleaned, &decoded];
@@ -348,7 +335,7 @@ fn train(args: &Args) -> Result<(), String> {
     let (mut best, began, mut losses) = (start, Instant::now(), Vec::new());
     // When it was last seen how good the network is, and how long that took.
     let (mut seen, mut took) = (Instant::now(), 0.0);
-    let ahead = read_ahead(data, size, args.number("readers", cores() / 2)?.clamp(1, 16), seed);
+    let ahead = read_ahead(data, size, args.number("readers", cores().saturating_sub(2).min(12))?.max(1), seed);
     for i in 0..steps {
         let by_the_clock = || if minutes > 0.0 { began.elapsed().as_secs_f64() / 60.0 / minutes } else { 0.0 };
         let gone = (i as f64 / steps as f64).max(by_the_clock()).min(1.0);
@@ -429,13 +416,13 @@ mod tests {
         assert_eq!(read, widths);
         let net = Net::new(widths, Weights::Kept(kept.into_iter()), &on);
         let mender = Mender::from_bytes(&std::fs::read(&path).unwrap()).unwrap();
-        let mut card: Vec<u8> = (0..SIZE - 4).map(|i| (40 + (i / 900) % 150 + rng.below(40)) as u8).collect();
+        let mut card: Vec<u8> = (0..stored::PLAIN - 4).map(|i| (40 + (i / 900) % 150 + rng.below(40)) as u8).collect();
         card.extend(0.43f32.to_le_bytes());
         let path = std::env::temp_dir().join("postcard-both.card");
-        std::fs::write(&path, &card).unwrap();
+        std::fs::write(&path, stored::pack(&card).unwrap()).unwrap();
         let n = W * H;
         let rgba = |from: usize| (0..n).flat_map(|i| [card[from * n + i], card[(from + 1) * n + i], card[(from + 2) * n + i], 255]).collect::<Vec<u8>>();
-        let evidence = Evidence { trust: [9, 10, 11].map(|p| card[p * n..(p + 1) * n].to_vec()), sound: card[12 * n..SIZE - 4].to_vec(), dot: 0.43 };
+        let evidence = Evidence { trust: [9, 10, 11].map(|p| card[p * n..(p + 1) * n].to_vec()), sound: stored::read(&path, 0, H).unwrap().sound, dot: 0.43 };
         let ours = mender.mend(&rgba(3), &rgba(6), &evidence, W, H);
         let mut whole = Pieces::new(H, W);
         whole.add(&path, 0, 0).unwrap();
@@ -495,9 +482,10 @@ mod tests {
     /// A piece of a card holds what is at its place in the whole one.
     #[test]
     fn pieces_come_from_where_they_should() {
-        let card: Vec<u8> = (0..SIZE).map(|i| (i % 251) as u8).collect();
+        let card: Vec<u8> = (0..stored::PLAIN).map(|i| (i % 251) as u8).collect();
         let path = std::env::temp_dir().join("postcard-piece.card");
-        std::fs::write(&path, &card).unwrap();
+        std::fs::write(&path, stored::pack(&card).unwrap()).unwrap();
+        let sound = stored::read(&path, 0, H).unwrap().sound;
         let (mut whole, mut piece) = (Pieces::new(H, W), Pieces::new(16, 32));
         whole.add(&path, 0, 0).unwrap();
         piece.add(&path, 40, 100).unwrap();
@@ -505,7 +493,7 @@ mod tests {
             for p in 0..planes { for y in 0..16 { for x in 0..32 { assert_eq!(some[(p * 16 + y) * 32 + x], all[(p * H + 40 + y) * W + 100 + x]); } } }
         }
         for ear in [5, 2 * EARS + 25] {
-            assert_eq!(whole.sound[(ear * H + 7) * W + 9], scaled(ear % EARS, card[12 * W * H + (7 * 3 * EARS + ear) * W + 9]));
+            assert_eq!(whole.sound[(ear * H + 7) * W + 9], scaled(ear % EARS, sound[(7 * 3 * EARS + ear) * W + 9]));
         }
     }
 }

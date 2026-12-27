@@ -4522,6 +4522,7 @@ dependencies = [
  "ab_glyph",
  "burn",
  "burn-flex",
+ "flate2",
  "image",
  "llvm-sys",
  "postcard-core",

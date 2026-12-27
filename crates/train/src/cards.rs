@@ -2,19 +2,19 @@
 //! sent by Postcard's transmitter over made-up HF paths, and received by its
 //! receiver. The damage is thus the damage that real cards have.
 //!
-//! One file a card: planes of bytes one after the other, the picture sent (3),
-//! as cleaned (3), as received (3), the trust in each colour (3); then what the
-//! sound said, row by row, and how many milliseconds a dot lasts.
+//! One file a card, as `stored` has it.
 
 use std::f64::consts::{PI, TAU};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use ab_glyph::{Font, FontVec, PxScale, ScaleFont};
 use image::{RgbImage, imageops};
 use postcard_core::{Air, Card, Event, Evidence, MODES, Mode, Receiver, transmit};
 
-use crate::{H, Rng, SIZE, W};
+use crate::{H, Rng, W, stored};
 
 const RATE: f64 = 12_000.0;
 
@@ -380,10 +380,17 @@ fn path(mode: &Mode, rgba: &[u8], noises: &[Vec<f32>], r: &mut Rng) -> Vec<f32> 
 }
 
 fn receive(audio: &[f32]) -> Option<Card> {
-    let mut receiver = Receiver::new();
+    let mut receiver = Receiver::unseen();
     receiver.push(audio, RATE);
     receiver.finish();
     receiver.events().find_map(|e| if let Event::End(Some(card)) = e { Some(*card) } else { None })
+}
+
+/// Writes a card, all of it or nothing; false if that failed.
+fn keep(file: &Path, plain: &[u8]) -> bool {
+    // Another of these programs may be at the same card.
+    let new = file.with_extension(format!("{}.new", std::process::id()));
+    stored::pack(plain).and_then(|bytes| std::fs::write(&new, bytes)).and_then(|()| std::fs::rename(&new, file)).is_ok()
 }
 
 /// What to make.
@@ -408,7 +415,7 @@ pub fn make(order: &Order) -> Result<(), String> {
     println!("{} photographs, {} typefaces, {} recordings of noise", paths.len(), fonts.len(), noises.len());
     // The common modes, the quick ones more often: they need it more.
     let modes: Vec<&Mode> = ["S1", "S1", "M1", "M1", "M2", "M2", "M2", "S2", "S2", "SDX"].iter().filter_map(|id| MODES.iter().find(|m| m.id == *id)).collect();
-    let (next, made) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let (next, made, renewing) = (AtomicUsize::new(0), AtomicUsize::new(0), OnceLock::new());
     let started = std::time::UNIX_EPOCH.elapsed().map_or(0, |t| t.as_secs());
     std::thread::scope(|scope| {
         for _ in 0..crate::cores() {
@@ -416,8 +423,15 @@ pub fn make(order: &Order) -> Result<(), String> {
                 let i = next.fetch_add(1, Ordering::Relaxed);
                 if i >= count && !renew { break; }
                 let file = out.join(format!("{seed}_{:06}.card", i % count));
-                // One of another size is from another version.
-                if i < count && file.metadata().is_ok_and(|m| m.len() == SIZE as u64) { continue; }
+                if i < count {
+                    if stored::is_packed(&file) { continue; }
+                    // One from before they were packed.
+                    if let Some(plain) = std::fs::read(&file).ok().filter(|b| b.len() == stored::PLAIN) { keep(&file, &plain); continue; }
+                } else {
+                    // One a second is new enough: more would only wear out the processor and the disk.
+                    let due = *renewing.get_or_init(Instant::now) + Duration::from_secs((i - count) as u64);
+                    std::thread::sleep(due.saturating_duration_since(Instant::now()));
+                }
                 // New ones for old must be new, also when this is started again.
                 let seed = if i < count { seed } else { seed.wrapping_add(started).wrapping_add(u64::from(std::process::id()) << 32) };
                 let mut r = Rng(seed.wrapping_mul(0x9E37_79B9).wrapping_add(i as u64).wrapping_mul(0xD134_2543_DE82_EF95));
@@ -427,14 +441,12 @@ pub fn make(order: &Order) -> Result<(), String> {
                 // Only cards received whole: their dots lie where they were sent from.
                 let Some(card) = receive(&path(mode, &rgba, &noises, &mut r)).filter(|c| c.complete && c.mode.id == mode.id && c.rows == H) else { continue };
                 let Some(Evidence { trust, sound, dot }) = card.evidence else { continue };
-                let mut bytes = Vec::with_capacity(SIZE);
+                let mut bytes = Vec::with_capacity(stored::PLAIN);
                 for picture in [&rgba, &card.cleaned, &card.received] { for c in 0..3 { bytes.extend(picture.iter().skip(c).step_by(4)); } }
                 trust.iter().for_each(|t| bytes.extend(t));
                 bytes.extend(sound);
                 bytes.extend(dot.to_le_bytes());
-                // Another of these programs may be at the same card.
-                let new = file.with_extension(format!("{}.new", std::process::id()));
-                if std::fs::write(&new, bytes).and_then(|()| std::fs::rename(&new, &file)).is_ok() {
+                if keep(&file, &bytes) {
                     let n = made.fetch_add(1, Ordering::Relaxed) + 1;
                     if n.is_multiple_of(50) { println!("{n} cards"); }
                 }
