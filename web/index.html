@@ -29,7 +29,7 @@
     <div class="stage">
       <div class="view">
         <div class="frame" id="frame" hidden><canvas id="card" width="320" height="256" role="img" aria-label="The card being received"></canvas><div id="beam" hidden></div></div>
-        <div class="look1" id="look1" hidden><label class="chip fine" title="Strengthens fine detail in the mended and cleaned pictures">Sharpness<input type="range" id="fine" min="0" max="100" value="45"></label><button class="chip swap" id="swap">Cleaned</button></div>
+        <div class="look1" id="look1" hidden><label class="chip fine" title="Strengthens fine detail in the mended and cleaned pictures">Sharpness<input type="range" id="fine" min="0" max="100" value="45"></label><div class="views" id="views" role="group" aria-label="Which picture is shown"></div></div>
         <div class="corner" id="corner" hidden><span class="chip" id="chip"></span></div>
         <div class="idle" id="idle">
           <svg viewBox="0 0 200 130" fill="none" aria-hidden="true">
@@ -72,6 +72,7 @@
         <div class="choice">
           <select id="modes" aria-label="Mode"><option value="">Mode: automatic</option></select>
           <button id="force" disabled title="Start a picture now, without waiting for its code or for a clear rhythm">Start now</button>
+          <select id="net" aria-label="Network" title="The network that makes the mended picture out of the sound, in Scottie, Martin and similar modes"></select>
         </div>
       </div>
       <div class="panel fall">
@@ -120,9 +121,10 @@
 <div class="undo" id="undo" role="status" hidden><span id="undosay"></span><button id="undoit">Undo</button></div>
 
 <dialog id="big" aria-label="Received card"><canvas id="bigimg" role="img" aria-label="Received card"></canvas>
-  <div class="foot"><div><b id="bigmode"></b><br><span id="bigtext"></span></div><label class="bigfine">Sharpness<input type="range" id="bigfine" min="0" max="100"></label><button id="bigswap">Cleaned</button><button id="drop" class="stop">Delete</button><button id="save" class="primary">Save PNG</button><button id="shut">Close</button></div>
+  <div class="stages"><div class="views" id="bigviews" role="group" aria-label="Which picture is shown"></div><p id="viewsays"></p></div>
+  <div class="foot"><div><b id="bigmode"></b><br><span id="bigtext"></span></div><label class="bigfine">Sharpness<input type="range" id="bigfine" min="0" max="100"></label><button id="drop" class="stop">Delete</button><button id="save" class="primary">Save PNG</button><button id="shut">Close</button></div>
   <div class="tape" id="tape"><audio id="play" controls preload="metadata" aria-label="The sound this card was made from"></audio><button id="flac" title="Save the sound this card was made from. Dropped on the page, it is decoded again.">Save FLAC</button>
-    <select id="asmode" aria-label="Mode to decode it in"><option value="">Mode: automatic</option></select><select id="asnet" aria-label="Network to mend it with"><option value="">Network: built in</option><option value="file">From a file…</option></select><button id="again" title="Make the picture anew from its sound. The new one is kept beside this one.">Decode again</button></div>
+    <select id="asmode" aria-label="Mode to decode it in"><option value="">Mode: automatic</option></select><select id="asnet" aria-label="Network to mend it with"></select><button id="again" title="Make the picture anew from its sound. The new one is kept beside this one.">Decode again</button></div>
   <p id="tapesays" role="status"></p></dialog>
 
 <dialog id="catbox" aria-labelledby="cathead"><div class="sheet">

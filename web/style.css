@@ -60,7 +60,7 @@ main { max-width: 78rem; margin: 0 auto; padding: 1.25rem 1.25rem 4.5rem; displa
 .corner { position: absolute; left: 1rem; top: 1rem; display: flex; gap: .4rem; }
 .chip { padding: .22rem .65rem; border-radius: 999px; font: 600 .8125rem/1.4 var(--sans); color: #fff; background: rgb(8 10 16 / .66); border: 1px solid rgb(255 255 255 / .18); }
 
-.look1 { position: absolute; right: 1rem; top: 1rem; display: flex; gap: .45rem; align-items: center; } .look1 .chip { height: 2.1rem; padding: 0 .8rem; background: rgb(8 10 16 / .78); } .swap:hover { background: rgb(38 44 62 / .95); } .fine { display: inline-flex; align-items: center; gap: .5rem; } .fine input { width: 5.5rem; } .fine input, .bigfine input { accent-color: var(--from); margin: 0; } .bigfine { display: inline-flex; align-items: center; gap: .6rem; font-size: .875rem; color: var(--muted); } input[type=range]:disabled { opacity: .35; }
+.look1 { position: absolute; right: 1rem; top: 1rem; left: 1rem; display: flex; flex-wrap: wrap; gap: .45rem; align-items: center; justify-content: flex-end; pointer-events: none; } .look1 > * { pointer-events: auto; } .look1 .chip { height: 2.1rem; padding: 0 .8rem; background: rgb(8 10 16 / .78); } .fine { display: inline-flex; align-items: center; gap: .5rem; } .fine input { width: 5.5rem; } .fine input, .bigfine input { accent-color: var(--from); margin: 0; } .bigfine { display: inline-flex; align-items: center; gap: .6rem; font-size: .875rem; color: var(--muted); } input[type=range]:disabled { opacity: .35; }
 
 /* What to listen to. */
 .dock { color-scheme: dark; position: relative; margin-top: auto; display: flex; flex-wrap: wrap; align-items: center; gap: .55rem; padding: .8rem; background: #10131c; border-top: 1px solid rgb(255 255 255 / .09);
@@ -90,7 +90,7 @@ select option, select optgroup { background: #191d2a; color: #eceef5; }
 dl { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem .8rem; margin-top: 1.1rem; }
 dt { color: var(--muted); font-size: .8125rem; } dt[title], .legend [title] { cursor: help; }
 dd { font: 600 1.15rem/1.35 var(--sans); font-variant-numeric: tabular-nums; letter-spacing: -.02em; } dd small { font-weight: 400; font-size: .8125rem; color: var(--muted); letter-spacing: 0; }
-.choice { margin-top: 1.15rem; padding-top: 1.1rem; border-top: 1px solid var(--line); display: grid; grid-template-columns: 1fr auto; gap: .55rem; }
+.choice { margin-top: 1.15rem; padding-top: 1.1rem; border-top: 1px solid var(--line); display: grid; grid-template-columns: 1fr auto; gap: .55rem; } .choice select { min-width: 0; width: 100%; } #net { grid-column: 1 / -1; }
 
 .fall { flex: 1; display: flex; flex-direction: column; overflow: hidden; background: #0a0c14; color: #eceef5; border-color: rgb(255 255 255 / .1); min-height: 15rem; }
 .fall .pic { position: relative; flex: 1; min-height: 9rem; }
@@ -135,6 +135,9 @@ dialog { color: var(--text); background: var(--panel); border: 1px solid var(--l
 dialog::backdrop { background: rgb(4 5 9 / .72); }
 dialog[open] { animation: open .18s ease-out; } @keyframes open { from { opacity: 0; transform: scale(.97); } }
 #big { width: 60rem; } #big canvas { display: block; width: 100%; height: min(calc(100vh - 15.5rem), 45rem); object-fit: contain; background: #06070b; }
+.views { display: inline-flex; padding: .18rem; gap: .1rem; border-radius: 999px; background: rgb(8 10 16 / .78); border: 1px solid rgb(255 255 255 / .18); } .views[hidden] { display: none; }
+.views button { height: 1.75rem; padding: 0 .75rem; border: 0; border-radius: 999px; background: none; color: #c3c9d9; font-size: .8125rem; white-space: nowrap; } .views button:hover:enabled:not([aria-pressed=true]) { color: #fff; background: rgb(255 255 255 / .1); } .views button[aria-pressed=true] { color: #10131c; background: #eceef5; } .views button:disabled { opacity: .6; }
+.stages { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .9rem; padding: .9rem 1.1rem 0; } .stages p { flex: 1 1 18rem; color: var(--muted); font-size: .875rem; }
 .foot { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; padding: .9rem 1.1rem; } .foot div { flex: 1 1 14rem; } .foot span { color: var(--muted); font-size: .875rem; }
 .tape { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; padding: .9rem 1.1rem; border-top: 1px solid var(--line); } .tape audio { flex: 1 1 12rem; height: 2.75rem; } .tape select { flex: none; width: 10.8rem; }
 #tapesays { padding: 0 1.1rem .9rem; color: var(--muted); font-size: .875rem; } #tapesays:empty { display: none; } #tapesays.problem { color: var(--danger); } .tape[hidden] + #tapesays { padding-top: .1rem; }

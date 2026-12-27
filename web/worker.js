@@ -1,6 +1,6 @@
 /* The receiver's thread: loads the Rust module and passes things between it
    and the page. Sound goes in as numbers, events come out as plain objects. */
-let rx, MODES = {}, list = [], job = 0, reel = 0, got = 0, net = null, walking = false;
+let rx, MODES = {}, list = [], job = 0, reel = 0, got = 0, net = null, own = null, named = "", walking = false;
 
 const bytes = (i = 0) => new Uint8Array(rx.memory.buffer, rx.data(i), rx.data_len(i)).slice();
 function hand(data) {                              // room first: making it can move the module's memory
@@ -18,7 +18,7 @@ function told() {
     else if (kind === 4) Object.assign(e, { line: n(0), lines: n(1), offset: n(2), ppm: n(3), snr: n(4), left: n(5) });
     else if (kind === 5) {
       const m = list[n(1)]; e.data = null;
-      if (n(0)) Object.assign(e, { id: m.id, mode: m.name, w: m.w, h: m.h, rows: n(2), complete: !!n(3), joined: !!n(4), offset: n(5), data: take(0), tidy: take(1), sound: take(2), mended: rx.data_len(3) ? take(3) : null, coming: n(6) }), got++;
+      if (n(0)) Object.assign(e, { id: m.id, mode: m.name, w: m.w, h: m.h, rows: n(2), complete: !!n(3), joined: !!n(4), offset: n(5), data: take(0), tidy: take(1), sound: take(2), mended: rx.data_len(3) ? take(3) : null, coming: n(6), net: named }), got++;
       if (e.coming && !walking) { walking = true; setTimeout(walk); }
     } else if (kind === 6) Object.assign(e, { level: n(0), col: take(0) });
     postMessage(e, give);
@@ -30,6 +30,8 @@ function walk() {
   const is = rx.enhance(); if (is === 2) { const data = bytes(); postMessage({ type: "enhanced", card: rx.number(0), data, job }, [data.buffer]); }
   walking = is > 0; if (walking) setTimeout(walk);
 }
+/* The network of a file, or the page's own, which has no name. */
+function mendWith(bytes, name = "") { named = name; if (!bytes) return !name; hand(bytes); return rx.network(); }
 function hear(samples, rate) { hand(samples); rx.push(rate); told(); }
 function sing(id, rgba, rate, offset = 0, ppm = 0) { hand(rgba); rx.sing(at(id), rate, offset, ppm); return new Float32Array(bytes().buffer); }
 
@@ -71,7 +73,7 @@ function on({ data: d }) {
   else if (d.do === "choose") rx.choose(at(d.id));
   else if (d.do === "finish") rx.finish();
   else if (d.do === "start") { if (!rx.start()) postMessage({ type: "early", job }); }
-  else if (d.do === "network") net = net.then(() => { hand(d.bytes); if (!rx.network()) postMessage({ type: "nonet" }); });
+  else if (d.do === "network") net = net.then(() => { if (!mendWith(d.bytes ?? own, d.name)) { mendWith(own); postMessage({ type: "nonet", name: d.name }); } });
   else if (d.do === "file") { rx.reset(); told(); const mine = job; net.then(() => { if (mine === job) play(d.samples, d.rate, 0, mine, d.sure); }); }
   else if (d.do === "demo") { rx.reset(); told(); play(...demo(d.id, d.rgba), 8, job); }
   told();
@@ -82,6 +84,6 @@ try {
   const { instance } = await WebAssembly.instantiate(await (await from("postcard.wasm")).arrayBuffer());
   rx = instance.exports; rx.modes(); list = JSON.parse(new TextDecoder().decode(bytes())); for (const m of list) MODES[m.id] = m;
   // The network, if there is one: cards are cleaned without it. A recording waits for it.
-  net = from("postcard.net").then(async (f) => { if (f.ok) { hand(new Uint8Array(await f.arrayBuffer())); rx.network(); } }).catch(() => {});
+  net = from("postcard.net").then(async (f) => { if (f.ok) { own = new Uint8Array(await f.arrayBuffer()); mendWith(own); postMessage({ type: "own", bytes: own }); } }).catch(() => {});
   onmessage = on; postMessage({ type: "ready", modes: MODES });
 } catch (e) { postMessage({ type: "failed", why: e.message }); }
