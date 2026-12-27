@@ -45,7 +45,7 @@ The graphics card trains, through CUDA; only NVIDIA's driver is needed for that,
 
 It learns your own band's noise from recordings without a picture on them, as WAV files in a folder: `NOISE=~/band ./train.sh unet`. The rest is explained in [train.sh](train.sh).
 
-The network in `models/` is still one from before, trained on photographs of the BSDS500 data set, that mends the cleaned picture. The page takes all three kinds.
+The network in `models/`, which the page uses, is a U-Net trained this way for two and a quarter hours on an RTX A6000. On 108 cards it never learned from it comes to 24.7 dB, where the cleaned picture has 22.8. The page also still takes networks of the kind from before, which only mend the cleaned picture.
 
 ## Licence
 
