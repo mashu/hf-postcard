@@ -79,7 +79,7 @@ fn cards(dir: &str) -> Result<Vec<PathBuf>, String> {
 }
 
 /// Pieces of cards, as numbers.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Pieces { count: usize, h: usize, w: usize, sent: Vec<f32>, pictures: Vec<f32>, sound: Vec<f32>, dot: Vec<f32> }
 impl Pieces {
     fn new(h: usize, w: usize) -> Self { Self { h, w, ..Self::default() } }
@@ -250,7 +250,8 @@ fn device(name: &str) -> Result<Device, String> {
         #[cfg(feature = "cuda")]
         "cuda" => Device::cuda(0),
         #[cfg(feature = "wgpu")]
-        "wgpu" => Device::wgpu(Default::default()),
+        // Only a real graphics card: left to itself it may take a driver that draws with the processor.
+        "wgpu" => Device::wgpu(if std::env::var_os("CUBECL_WGPU_DEFAULT_DEVICE").is_some() { burn::tensor::DeviceKind::DefaultDevice } else { burn::tensor::DeviceKind::DiscreteGpu(0) }),
         other => return Err(format!("no {other} in this build: add --features cuda or --features wgpu")),
     })
 }
@@ -306,11 +307,11 @@ fn try_out(args: &Args) -> Result<(), String> {
         let apart = here.iter().zip(&there).map(|(a, b)| (a - b).abs() / a).fold(0f32, |a, b| if b.is_nan() { f32::INFINITY } else { a.max(b) });
         if apart > 0.01 { return Err(format!("{name}: this device does not count as the processor does: {there:?}, not {here:?}")); }
         let (mut net, mut optimizer, mut rng) = (Net::new(usual(kind), Weights::Fresh, &on), optimizer(), Rng(5));
-        let mut began = Instant::now();
+        let (mut began, given) = (Instant::now(), made_up(&mut rng, size, H / 2, W));
         // The first few make the kernels, which takes a while.
         let steps = args.number("steps", 13usize)?.max(4);
         for i in 0..steps {
-            let (after, off) = step(net, &mut optimizer, made_up(&mut rng, size, H / 2, W), 1e-4, &on);
+            let (after, off) = step(net, &mut optimizer, given.clone(), 1e-4, &on);
             net = after;
             off.into_scalar::<f32>();
             if i == 2 { began = Instant::now(); }

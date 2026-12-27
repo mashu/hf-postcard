@@ -41,6 +41,8 @@ Each takes 4 hours, and an hour more the first time; `./train.sh both` does one 
 
 The script fetches 5000 photographs (COCO 2017, 0.8 GB), puts callsigns and lettering on them, sends them over simulated HF paths (fading, echoes that shift parts of lines, noise, static crashes, Morse, other stations, a pumping AGC, uneven clocks, sound lost or played twice), receives them with Postcard's own receiver, and trains while new cards replace old ones. Started again, it goes on from the best so far. `HOURS=8 ./train.sh unet` trains for longer.
 
+The graphics card trains, through CUDA; only NVIDIA's driver is needed for that, no toolkit. The processor makes the cards, so it is busy all the time, and the graphics card only from "training" on.
+
 It learns your own band's noise from recordings without a picture on them, as WAV files in a folder: `NOISE=~/band ./train.sh unet`. The rest is explained in [train.sh](train.sh).
 
 The network in `models/` is still one from before, trained on photographs of the BSDS500 data set, that mends the cleaned picture. The page takes all three kinds.
