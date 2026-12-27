@@ -7,6 +7,10 @@
 //!                          [--ears 32,8] [--widths 32,56,96,128] [--fine 32]
 //!                          [--steps 60000] [--minutes 0] [--batch 8] [--rate 0.0008]
 //!                          [--every 1000] [--readers N] [--device cpu|cuda|wgpu]
+//!     postcard-train train ... --loss square
+//!     postcard-train flow  --net postcard.net --data DIR --val DIR --out enhanced.net
+//!                          [--from enhanced.net] [--widths 32,56,96,128] [--way 8]
+//!                          [--noise 0.5] [--steps, --minutes ... as for train]
 //!     postcard-train score --net postcard.net --val DIR
 //!     postcard-train try [--batch 8] [--most SECONDS] [--device cpu|cuda|wgpu]
 //!
@@ -14,12 +18,17 @@
 //! made-up HF paths and receives them with Postcard's own receiver. With
 //! `--noise` half of them get the noise of a real band, from recordings (WAV)
 //! with no picture on them. With `--renew yes` it goes on replacing cards until
-//! it is stopped, so that a long training does not learn them by heart.
+//! it is stopped, one a second, so that a long training does not learn them by heart.
 //!
 //! The network kept is the one that did best on the held-out cards; make those
 //! with photographs that are not in the training set. `score` runs the very code
 //! that the page runs. `try` sees in a minute whether the graphics card can train
-//! both kinds of network, and counts as the processor does. `train.sh` does all of it.
+//! every kind of network, and counts as the processor does. `train.sh` does all of it.
+//!
+//! `flow` trains what goes on from a network's picture to one that looks like a
+//! photograph (flow.rs), and writes both into one file. The network should have
+//! learned with `--loss square` last, so that its picture is the mean of all
+//! those that the sound allows.
 //!
 //! `--widths` are, for the Conformer, its outer and inner width, its blocks and
 //! its heads: 32,96,4,4. With `--minutes` the training ends by the clock, and
@@ -27,11 +36,12 @@
 
 mod cards;
 mod file;
+mod flow;
+mod looks;
 mod net;
+mod stored;
 
 use std::collections::HashMap;
-use std::fs::File;
-use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, sync_channel};
 use std::time::Instant;
@@ -47,8 +57,6 @@ use postcard_core::{Evidence, Mender};
 
 const W: usize = 320;
 const H: usize = 256;
-/// Bytes in a card's file.
-const SIZE: usize = (12 + 3 * EARS) * W * H + 4;
 
 pub struct Rng(pub u64);
 impl Rng {
@@ -72,34 +80,28 @@ fn cores() -> usize { std::thread::available_parallelism().map_or(1, usize::from
 /// The cards in a folder.
 fn cards(dir: &str) -> Result<Vec<PathBuf>, String> {
     let found = std::fs::read_dir(dir).map_err(|e| format!("{dir}: {e}"))?.flatten();
-    let mut paths: Vec<PathBuf> = found.filter(|f| f.metadata().is_ok_and(|m| m.len() == SIZE as u64)).map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == "card")).collect();
+    let mut paths: Vec<PathBuf> = found.map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == "card")).collect();
     paths.sort();
     if paths.is_empty() { return Err(format!("no cards in {dir}: make some with `postcard-train cards`")); }
     Ok(paths)
 }
 
 /// Pieces of cards, as numbers.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Pieces { count: usize, h: usize, w: usize, sent: Vec<f32>, pictures: Vec<f32>, sound: Vec<f32>, dot: Vec<f32> }
 impl Pieces {
     fn new(h: usize, w: usize) -> Self { Self { h, w, ..Self::default() } }
     /// Reads no more of the card than it needs: they are too large to keep all of them at hand.
     fn add(&mut self, path: &Path, top: usize, left: usize) -> std::io::Result<()> {
-        let (file, h, w) = (File::open(path)?, self.h, self.w);
-        let mut bytes = vec![0u8; h * 3 * EARS * W];
-        for plane in 0..12 {
-            let some = &mut bytes[..h * W];
-            file.read_exact_at(some, ((plane * H + top) * W) as u64)?;
+        let (part, h, w) = (stored::read(path, top, self.h)?, self.h, self.w);
+        for (plane, rows) in part.pictures.chunks_exact(h * W).enumerate() {
             let into = if plane < 3 { &mut self.sent } else { &mut self.pictures };
-            for row in some.chunks_exact(W) { into.extend(row[left..left + w].iter().map(|&v| f32::from(v) / 127.5 - 1.0)); }
+            for row in rows.chunks_exact(W) { into.extend(row[left..left + w].iter().map(|&v| f32::from(v) / 127.5 - 1.0)); }
         }
-        file.read_exact_at(&mut bytes, (12 * W * H + top * 3 * EARS * W) as u64)?;
         for ear in 0..3 * EARS {
-            for row in bytes.chunks_exact(3 * EARS * W) { self.sound.extend(row[ear * W + left..][..w].iter().map(|&v| scaled(ear % EARS, v))); }
+            for row in part.sound.chunks_exact(3 * EARS * W) { self.sound.extend(row[ear * W + left..][..w].iter().map(|&v| scaled(ear % EARS, v))); }
         }
-        let mut dot = [0; 4];
-        file.read_exact_at(&mut dot, SIZE as u64 - 4)?;
-        self.dot.push(f32::from_le_bytes(dot));
+        self.dot.push(part.dot);
         self.count += 1;
         Ok(())
     }
@@ -118,7 +120,7 @@ impl Pieces {
 /// Threads that keep batches ready, so that the graphics card need not wait.
 /// Cards that have come since, or have been replaced, are found as they go.
 fn read_ahead(dir: &str, size: usize, readers: usize, seed: u64) -> Receiver<Pieces> {
-    let (give, take) = sync_channel(2 * readers);
+    let (give, take) = sync_channel(readers);
     for reader in 0..readers {
         let (give, dir, mut rng) = (give.clone(), dir.to_string(), Rng(seed.wrapping_mul(1000).wrapping_add(reader as u64)));
         std::thread::spawn(move || {
@@ -188,15 +190,11 @@ fn aside(sent: &[u8], pictures: [&[u8]; 3]) -> [f64; 5] {
 fn score_as_the_page(net: &Path, held: &[PathBuf]) -> Result<(), String> {
     let net = Mender::from_bytes(&std::fs::read(net).map_err(|e| format!("{}: {e}", net.display()))?).ok_or("not a network of Postcard's")?;
     let n = W * H;
-    // How close, in dB, and then what `aside` tells.
-    let one = |path: &PathBuf| -> std::io::Result<[f64; 8]> {
-        let card = std::fs::read(path)?;
+    // How close, in dB, and then what `aside` tells; and what was sent, decoded and enhanced.
+    let one = |path: &PathBuf| -> std::io::Result<([f64; 8], Vec<Vec<u8>>)> {
+        let stored::Part { pictures: card, sound, dot } = stored::read(path, 0, H)?;
         let rgba = |p: usize| (0..n).flat_map(|i| [card[p * n + i], card[(p + 1) * n + i], card[(p + 2) * n + i], 255]).collect::<Vec<u8>>();
-        let evidence = Evidence {
-            trust: [9, 10, 11].map(|p| card[p * n..(p + 1) * n].to_vec()),
-            sound: card[12 * n..SIZE - 4].to_vec(),
-            dot: f32::from_le_bytes([card[SIZE - 4], card[SIZE - 3], card[SIZE - 2], card[SIZE - 1]]),
-        };
+        let evidence = Evidence { trust: [9, 10, 11].map(|p| card[p * n..(p + 1) * n].to_vec()), sound, dot };
         let (sent, cleaned, received) = (rgba(0), rgba(3), rgba(6));
         let decoded = net.mend(&cleaned, &received, &evidence, W, H);
         let pictures = [&received[..], &cleaned, &decoded];
@@ -205,13 +203,15 @@ fn score_as_the_page(net: &Path, held: &[PathBuf]) -> Result<(), String> {
             10.0 * (65_025.0 / e.max(1e-5)).log10()
         });
         let [d, e, f, off, all] = aside(&sent, pictures);
-        Ok([a, b, c, d, e, f, off, all])
+        let enhanced = net.set_out(&decoded, &evidence.trust, W, H).map(|mut way| loop { if let Some(picture) = net.go_on(&mut way) { break picture; } });
+        let pictures = enhanced.map_or(Vec::new(), |enhanced| vec![sent, decoded, enhanced]);
+        Ok(([a, b, c, d, e, f, off, all], pictures))
     };
     let share = held.len().div_ceil(cores());
-    let mut all = std::thread::scope(|scope| {
+    let (mut all, pictures): (Vec<_>, Vec<_>) = std::thread::scope(|scope| {
         let parts: Vec<_> = held.chunks(share).map(|part| scope.spawn(move || part.iter().map(one).collect::<std::io::Result<Vec<_>>>())).collect();
         parts.into_iter().map(|p| p.join().map_err(|_| "a thread failed".to_string())?.map_err(|e| e.to_string())).collect::<Result<Vec<_>, String>>()
-    })?.concat();
+    })?.into_iter().flatten().unzip();
     println!("               cards  received  cleaned  network");
     let tell = |name: &str, some: &[[f64; 8]]| {
         if some.is_empty() { return; }
@@ -229,9 +229,14 @@ fn score_as_the_page(net: &Path, held: &[PathBuf]) -> Result<(), String> {
     let began = Instant::now();
     if let Some(card) = held.first() { one(card).map_err(|e| e.to_string())?; }
     println!("{:.1} seconds a picture on one core of this processor", began.elapsed().as_secs_f64());
+    if pictures.iter().all(|p| p.len() == 3) { looks::tell(&pictures); }
     println!("the network did better than the cleaned card on {} of {}", all.iter().filter(|s| s[2] > s[1]).count(), all.len());
     Ok(())
 }
+
+/// How far off, for the last hours of a network that a flow is to go on from:
+/// what is best by this is the mean of all pictures that the sound allows.
+fn square(said: Tensor<4>, sent: Tensor<4>) -> Tensor<1> { (said - sent).powi_scalar(2).mean() }
 
 /// How far off, dot by dot and in the steps between neighbours, so that edges
 /// and lettering count. Nothing here rewards detail that only looks likely.
@@ -250,7 +255,8 @@ fn device(name: &str) -> Result<Device, String> {
         #[cfg(feature = "cuda")]
         "cuda" => Device::cuda(0),
         #[cfg(feature = "wgpu")]
-        "wgpu" => Device::wgpu(Default::default()),
+        // Only a real graphics card: left to itself it may take a driver that draws with the processor.
+        "wgpu" => Device::wgpu(if std::env::var_os("CUBECL_WGPU_DEFAULT_DEVICE").is_some() { burn::tensor::DeviceKind::DefaultDevice } else { burn::tensor::DeviceKind::DiscreteGpu(0) }),
         other => return Err(format!("no {other} in this build: add --features cuda or --features wgpu")),
     })
 }
@@ -274,8 +280,13 @@ fn optimizer() -> ModuleOptimizer {
     AdamWConfig::new().with_weight_decay(1e-4).with_grad_clipping(Some(GradientClippingConfig::Norm(1.0))).init()
 }
 
+type Loss = fn(Tensor<4>, Tensor<4>) -> Tensor<1>;
+
+/// How fast to learn at this step, when so much of the time has gone: slowly at first and at the end.
+fn ease(step: usize, gone: f64) -> f64 { ((step + 1) as f64 / 200.0).min(1.0) * (0.02 + 0.98 * 0.5 * (1.0 + (std::f64::consts::PI * gone).cos())) }
+
 /// One step; gives the network back, and how far off it was before.
-fn step(net: Net, optimizer: &mut ModuleOptimizer, pieces: Pieces, rate: f64, on: &Device) -> (Net, Tensor<1>) {
+fn step(net: Net, optimizer: &mut ModuleOptimizer, pieces: Pieces, loss: Loss, rate: f64, on: &Device) -> (Net, Tensor<1>) {
     let (heard, sent) = pieces.put(on);
     let off = loss(net.forward(heard), sent);
     let grads = GradientsParams::from_grads(off.backward(), &net);
@@ -287,7 +298,7 @@ fn usual(kind: Kind) -> Widths {
     Widths { kind, ears: [32, 8], net: match kind { Kind::UNet => [32, 56, 96, 128], Kind::Conformer => [32, 96, 4, 4] }, fine: 32 }
 }
 
-/// Can this graphics card train both kinds? First small ones, against the
+/// Can this graphics card train every kind? First small ones, against the
 /// processor: a card, or its driver, that counts wrong would spoil a night.
 /// Then those of full size, for the memory and the time they take.
 fn try_out(args: &Args) -> Result<(), String> {
@@ -301,16 +312,16 @@ fn try_out(args: &Args) -> Result<(), String> {
         let weights = Net::new(small, Weights::Fresh, &plain).weights();
         let [here, there] = [&plain, &on].map(|on| {
             let (mut net, mut optimizer, mut rng) = (Net::new(small, Weights::Kept(weights.clone().into_iter()), on), optimizer(), Rng(4));
-            (0..12).map(|_| { let (after, off) = step(net.clone(), &mut optimizer, made_up(&mut rng, 2, 32, 64), 3e-3, on); net = after; off.into_scalar::<f32>() }).collect::<Vec<f32>>()
+            (0..12).map(|_| { let (after, off) = step(net.clone(), &mut optimizer, made_up(&mut rng, 2, 32, 64), loss, 3e-3, on); net = after; off.into_scalar::<f32>() }).collect::<Vec<f32>>()
         });
         let apart = here.iter().zip(&there).map(|(a, b)| (a - b).abs() / a).fold(0f32, |a, b| if b.is_nan() { f32::INFINITY } else { a.max(b) });
         if apart > 0.01 { return Err(format!("{name}: this device does not count as the processor does: {there:?}, not {here:?}")); }
         let (mut net, mut optimizer, mut rng) = (Net::new(usual(kind), Weights::Fresh, &on), optimizer(), Rng(5));
-        let mut began = Instant::now();
+        let (mut began, given) = (Instant::now(), made_up(&mut rng, size, H / 2, W));
         // The first few make the kernels, which takes a while.
         let steps = args.number("steps", 13usize)?.max(4);
         for i in 0..steps {
-            let (after, off) = step(net, &mut optimizer, made_up(&mut rng, size, H / 2, W), 1e-4, &on);
+            let (after, off) = step(net, &mut optimizer, given.clone(), loss, 1e-4, &on);
             net = after;
             off.into_scalar::<f32>();
             if i == 2 { began = Instant::now(); }
@@ -321,6 +332,7 @@ fn try_out(args: &Args) -> Result<(), String> {
         if each > args.number("most", f64::INFINITY)? { return Err(format!("{name}: {each:.1} seconds a step is too slow for a graphics card")); }
         println!("{name} works: {each:.2} seconds a step, some {:.0} steps an hour", 3600.0 / each);
     }
+    if args.text("flow", "no") == "yes" { flow::try_out(args, &on, &plain, made_up)?; }
     Ok(())
 }
 
@@ -329,6 +341,7 @@ fn train(args: &Args) -> Result<(), String> {
     let (steps, size, rate, every, minutes) = (args.number("steps", 60_000usize)?, args.number("batch", 8usize)?, args.number("rate", 8e-4f64)?, args.number("every", 1000usize)?, args.number("minutes", 0f64)?);
     let (out, data, seed) = (Path::new(args.need("out")?), args.need("data")?, args.number("seed", 1u64)?);
     let (count, held) = (cards(data)?.len(), cards(args.need("val")?)?);
+    let loss: Loss = match args.text("loss", "edges") { "edges" => loss, "square" => square, other => return Err(format!("--loss {other}: edges or square was expected")) };
     let new = usual(match args.text("net", "unet") { "unet" => Kind::UNet, "conformer" => Kind::Conformer, other => return Err(format!("--net {other}: unet or conformer was expected")) });
     let new = Widths { ears: args.list("ears", new.ears)?, net: args.list("widths", new.net)?, fine: args.number("fine", new.fine)?, ..new };
     let (widths, weights) = match args.0.get("from") {
@@ -347,13 +360,12 @@ fn train(args: &Args) -> Result<(), String> {
     let (mut best, began, mut losses) = (start, Instant::now(), Vec::new());
     // When it was last seen how good the network is, and how long that took.
     let (mut seen, mut took) = (Instant::now(), 0.0);
-    let ahead = read_ahead(data, size, args.number("readers", cores() / 2)?.clamp(1, 16), seed);
+    let ahead = read_ahead(data, size, args.number("readers", cores().saturating_sub(2).min(12))?.max(1), seed);
     for i in 0..steps {
         let by_the_clock = || if minutes > 0.0 { began.elapsed().as_secs_f64() / 60.0 / minutes } else { 0.0 };
         let gone = (i as f64 / steps as f64).max(by_the_clock()).min(1.0);
         let pieces = ahead.recv().map_err(|_| format!("the cards in {data} can no longer be read"))?;
-        let ease = ((i + 1) as f64 / 200.0).min(1.0) * (0.02 + 0.98 * 0.5 * (1.0 + (std::f64::consts::PI * gone).cos()));
-        let (after, off) = step(net, &mut optimizer, pieces, rate * ease, &on);
+        let (after, off) = step(net, &mut optimizer, pieces, loss, rate * ease(i, gone), &on);
         net = after;
         // Asked only now and then: the answer has to be waited for.
         if i % 10 == 0 || losses.is_empty() { losses.push(off.into_scalar::<f32>()); }
@@ -385,6 +397,7 @@ fn run() -> Result<(), String> {
     let args = Args(args);
     match what.as_str() {
         "train" => train(&args),
+        "flow" => flow::train(&args),
         "cards" => cards::make(&cards::Order {
             photos: Path::new(args.need("photos")?),
             noise: args.0.get("noise").map(Path::new),
@@ -395,7 +408,7 @@ fn run() -> Result<(), String> {
         }),
         "try" => try_out(&args),
         "score" => score_as_the_page(Path::new(args.need("net")?), &cards(args.need("val")?)?),
-        _ => Err("postcard-train cards|train|score|try: see src/main.rs for what they take".into()),
+        _ => Err("postcard-train cards|train|flow|score|try: see src/main.rs for what they take".into()),
     }
 }
 
@@ -428,13 +441,13 @@ mod tests {
         assert_eq!(read, widths);
         let net = Net::new(widths, Weights::Kept(kept.into_iter()), &on);
         let mender = Mender::from_bytes(&std::fs::read(&path).unwrap()).unwrap();
-        let mut card: Vec<u8> = (0..SIZE - 4).map(|i| (40 + (i / 900) % 150 + rng.below(40)) as u8).collect();
+        let mut card: Vec<u8> = (0..stored::PLAIN - 4).map(|i| (40 + (i / 900) % 150 + rng.below(40)) as u8).collect();
         card.extend(0.43f32.to_le_bytes());
         let path = std::env::temp_dir().join("postcard-both.card");
-        std::fs::write(&path, &card).unwrap();
+        std::fs::write(&path, stored::pack(&card).unwrap()).unwrap();
         let n = W * H;
         let rgba = |from: usize| (0..n).flat_map(|i| [card[from * n + i], card[(from + 1) * n + i], card[(from + 2) * n + i], 255]).collect::<Vec<u8>>();
-        let evidence = Evidence { trust: [9, 10, 11].map(|p| card[p * n..(p + 1) * n].to_vec()), sound: card[12 * n..SIZE - 4].to_vec(), dot: 0.43 };
+        let evidence = Evidence { trust: [9, 10, 11].map(|p| card[p * n..(p + 1) * n].to_vec()), sound: stored::read(&path, 0, H).unwrap().sound, dot: 0.43 };
         let ours = mender.mend(&rgba(3), &rgba(6), &evidence, W, H);
         let mut whole = Pieces::new(H, W);
         whole.add(&path, 0, 0).unwrap();
@@ -446,16 +459,25 @@ mod tests {
         assert!(changed > n / 2, "only {changed} dots changed");
     }
 
-    /// The network in models/, and the same given ears that it does not listen to yet.
+    /// A network of the kind from before, which has only the pictures to go by, and
+    /// the same given ears that it does not listen to yet.
     #[test]
     fn a_network_from_before_starts_as_good_as_it_was() {
-        let old = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models/postcard.net")).unwrap();
-        if String::from_utf8_lossy(&old[..200]).contains("\"ears\"") { return; }
+        let ([a, b, c, d], mut rng) = ([8, 12, 16, 20], Rng(5));
+        let mut sizes = Vec::new();
+        for (from, to, look) in [(36, a, false), (a, b, false), (b, c, false), (c, d, true), (d, c, false), (c, b, false), (b, a, false)] {
+            let block = [9 * to * to, to, 9 * to * to, to];
+            sizes.extend([9 * from * to, to]);
+            sizes.extend(block);
+            if look { sizes.extend([d * d; 4]); sizes.extend(block); }
+        }
+        sizes.extend([9 * a * 12, 12]);
+        let mut old = format!("{{\"postcard_net\":1,\"widths\":[{a},{b},{c},{d}],\"sharp\":12.0,\"sizes\":{sizes:?},\"note\":\"a test\"}}\n").into_bytes();
+        for _ in 0..sizes.iter().sum() { old.extend(file::half(0.1 * rng.normal() as f32).to_le_bytes()); }
         let dir = std::env::temp_dir();
         std::fs::write(dir.join("postcard-old.net"), &old).unwrap();
         let (widths, kept) = file::load(&dir.join("postcard-old.net"), Widths { kind: Kind::UNet, ears: [8, 4], net: [4; 4], fine: 6 }).unwrap();
         file::save(&dir.join("postcard-eared.net"), widths, "a test", &kept).unwrap();
-        let mut rng = Rng(5);
         let (w, h) = (64, 32);
         let mut some = |n: usize| (0..n).map(|_| rng.below(256) as u8).collect::<Vec<u8>>();
         let (cleaned, received) = (some(4 * w * h), some(4 * w * h));
@@ -478,7 +500,7 @@ mod tests {
                 let sent: Vec<f32> = (0..3 * h * w).map(|i| ((i % w) as f32 / 9.0 + (i / w % h) as f32 / 5.0 + (i / w / h) as f32).sin() * 0.7).collect();
                 let pictures = (0..PLANES * h * w).map(|i| sent[i % sent.len()] * 0.6 + 0.4 * rng.normal() as f32).collect();
                 let sound = (0..3 * EARS * h * w).map(|i| rng.unit() as f32 + sent[i / (EARS * h * w) * h * w + i % (h * w)] * (i / (h * w) % EARS) as f32 / 27.0).collect();
-                let (after, loss) = step(net, &mut optimizer, Pieces { count: 1, h, w, sent, pictures, sound, dot: vec![0.43] }, 4e-3, &on);
+                let (after, loss) = step(net, &mut optimizer, Pieces { count: 1, h, w, sent, pictures, sound, dot: vec![0.43] }, loss, 4e-3, &on);
                 net = after;
                 off.push(loss.into_scalar::<f32>());
             }
@@ -494,9 +516,10 @@ mod tests {
     /// A piece of a card holds what is at its place in the whole one.
     #[test]
     fn pieces_come_from_where_they_should() {
-        let card: Vec<u8> = (0..SIZE).map(|i| (i % 251) as u8).collect();
+        let card: Vec<u8> = (0..stored::PLAIN).map(|i| (i % 251) as u8).collect();
         let path = std::env::temp_dir().join("postcard-piece.card");
-        std::fs::write(&path, &card).unwrap();
+        std::fs::write(&path, stored::pack(&card).unwrap()).unwrap();
+        let sound = stored::read(&path, 0, H).unwrap().sound;
         let (mut whole, mut piece) = (Pieces::new(H, W), Pieces::new(16, 32));
         whole.add(&path, 0, 0).unwrap();
         piece.add(&path, 40, 100).unwrap();
@@ -504,7 +527,7 @@ mod tests {
             for p in 0..planes { for y in 0..16 { for x in 0..32 { assert_eq!(some[(p * 16 + y) * 32 + x], all[(p * H + 40 + y) * W + 100 + x]); } } }
         }
         for ear in [5, 2 * EARS + 25] {
-            assert_eq!(whole.sound[(ear * H + 7) * W + 9], scaled(ear % EARS, card[12 * W * H + (7 * 3 * EARS + ear) * W + 9]));
+            assert_eq!(whole.sound[(ear * H + 7) * W + 9], scaled(ear % EARS, sound[(7 * 3 * EARS + ear) * W + 9]));
         }
     }
 }

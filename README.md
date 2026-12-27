@@ -37,13 +37,34 @@ The network decodes from the sound: it is given how strong 24 tones were at ever
 ./train.sh conformer
 ```
 
-Each takes 4 hours, and an hour more the first time; `./train.sh both` does one after the other. The logs are `data/unet.log` and `data/conformer.log`, and end with a comparison of all networks there are.
+Each takes 4 hours, and half an hour more the first time; `./train.sh both` does one after the other. The logs are `data/unet.log` and `data/conformer.log`, and end with a comparison of all networks there are.
 
 The script fetches 5000 photographs (COCO 2017, 0.8 GB), puts callsigns and lettering on them, sends them over simulated HF paths (fading, echoes that shift parts of lines, noise, static crashes, Morse, other stations, a pumping AGC, uneven clocks, sound lost or played twice), receives them with Postcard's own receiver, and trains while new cards replace old ones. Started again, it goes on from the best so far. `HOURS=8 ./train.sh unet` trains for longer.
 
+The graphics card trains, through CUDA; only NVIDIA's driver is needed for that, no toolkit. The processor makes the cards: until the log says "training" it is fully busy and the graphics card idle, and from then on it is only partly busy.
+
 It learns your own band's noise from recordings without a picture on them, as WAV files in a folder: `NOISE=~/band ./train.sh unet`. The rest is explained in [train.sh](train.sh).
 
-The network in `models/` is still one from before, trained on photographs of the BSDS500 data set, that mends the cleaned picture. The page takes all three kinds.
+To try a network, also while it is still being trained, open a received card, choose `data/unet.net` under *Network → From a file…*, and press *Decode again*. For cards as they come in, make it the page's own:
+
+```
+cp data/unet.net models/postcard.net
+./build.sh
+```
+
+The network in `models/`, which the page uses, is a U-Net trained this way for two and a quarter hours on an RTX A6000. On 108 cards it never learned from it comes to 24.7 dB, where the cleaned picture has 22.8. The page also still takes networks of the kind from before, which only mend the cleaned picture.
+
+### Enhanced pictures
+
+The network's picture is its best guess, and where little was heard that is soft. A second network can go on from there to a picture that looks like a photograph ([posterior-mean rectified flow](https://arxiv.org/abs/2410.00418)). Once the networks above are trained:
+
+```
+./train.sh flow
+```
+
+It takes the better of the two, trains a copy of it a little further, and then the second network behind it. `data/flow.net` holds both. With that file the page has one view more, *Enhanced*, some seconds after the card has ended; the mended picture stays the one shown first.
+
+**What the enhanced view adds is likely, not heard.** It is for looking at: read callsigns from the other views. How far it may go depends on how well each dot was heard, so that little changes where the sound was clear.
 
 ## Licence
 

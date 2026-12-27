@@ -6,6 +6,7 @@
 
 use std::cell::RefCell;
 
+use postcard_core::mend::Way;
 use postcard_core::{Air, Event, MODES, Mender, Mode, Receiver, Tape, flac, transmit};
 
 #[derive(Default)]
@@ -20,6 +21,9 @@ struct State {
     /// What has happened, each card with its sound as FLAC.
     waiting: std::collections::VecDeque<(Event, Vec<u8>)>,
     mender: Option<Mender>,
+    /// Mended pictures on their way to looking like photographs: the card's number, and its dots that were received.
+    coming: std::collections::VecDeque<(u32, usize, Way)>,
+    cards: u32,
     told: Told,
     input: Vec<u8>,
 }
@@ -36,8 +40,8 @@ impl State {
 
 thread_local! {
     static STATE: RefCell<State> = RefCell::new(State {
-        receiver: Receiver::new(), tape: Tape::default(), waiting: Default::default(), mender: None, told: Told::default(),
-        input: Vec::new(),
+        receiver: Receiver::new(), tape: Tape::default(), waiting: Default::default(), mender: None, coming: Default::default(), cards: 0,
+        told: Told::default(), input: Vec::new(),
     });
 }
 
@@ -78,6 +82,7 @@ pub extern "C" fn push(rate: f64) {
 pub extern "C" fn network() -> u32 {
     with(|s| {
         s.mender = Mender::from_bytes(&s.input);
+        s.coming.clear();
         u32::from(s.mender.is_some())
     })
 }
@@ -120,19 +125,41 @@ pub extern "C" fn next() -> u32 {
             Event::End(Some(card)) => {
                 let card = *card;
                 let (w, h) = (card.mode.width, card.mode.height);
+                s.cards += 1;
+                let (coming, number) = (&mut s.coming, s.cards);
                 // The network has learned from cards of this width.
                 let mended = s.mender.as_ref().zip(card.evidence.as_ref()).filter(|_| w == 320).map(|(net, evidence)| {
                     let mut out = net.mend(&card.cleaned, &card.received, evidence, w, h);
-                    out[4 * w * card.rows..].chunks_exact_mut(4).for_each(|dot| dot[..3].fill(0));
+                    coming.extend(net.set_out(&out, &evidence.trust, w, h).map(|way| (number, w * card.rows, way)));
+                    blacken(&mut out, w * card.rows);
                     out
                 });
-                let numbers = vec![1.0, place(card.mode), card.rows as f64, yes(card.complete), yes(card.joined), card.offset];
+                let more = coming.back().filter(|c| c.0 == number).map_or(0.0, |_| number.into());
+                let numbers = vec![1.0, place(card.mode), card.rows as f64, yes(card.complete), yes(card.joined), card.offset, more];
                 (5, numbers, vec![card.received, card.cleaned, sound, mended.unwrap_or_default()])
             }
             Event::Band { column, level } => (6, vec![level], vec![column]),
         };
         s.told = Told { numbers, data };
         kind
+    })
+}
+/// Rows that were never received.
+fn blacken(rgba: &mut [u8], from: usize) {
+    rgba[4 * from..].chunks_exact_mut(4).for_each(|dot| dot[..3].fill(0));
+}
+/// One step of the way that a mended picture still has to go, so that sound can
+/// be taken in between. Nought if there is none; 1 if there is more to do; 2
+/// if one has arrived: `data(0)`, of the card whose end had `number(0)` as its last number.
+#[unsafe(no_mangle)]
+pub extern "C" fn enhance() -> u32 {
+    with(|s| {
+        let Some((net, (number, dots, way))) = s.mender.as_ref().zip(s.coming.front_mut()) else { return 0 };
+        let Some(mut picture) = net.go_on(way) else { return 1 };
+        blacken(&mut picture, *dots);
+        s.told = Told { numbers: vec![(*number).into()], data: vec![picture] };
+        s.coming.pop_front();
+        2
     })
 }
 #[unsafe(no_mangle)]

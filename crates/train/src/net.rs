@@ -17,11 +17,11 @@
 
 use burn::module::{Module, Param};
 use burn::tensor::activation::{relu, sigmoid, silu, softmax};
-use burn::tensor::module::conv2d;
-use burn::tensor::ops::ConvOptions;
+use burn::tensor::module::{avg_pool2d, conv2d};
+use burn::tensor::ops::{AvgPoolOptions, ConvOptions};
 use burn::tensor::{Device, Distribution, Int, Tensor, TensorData};
 use postcard_core::hear::EARS;
-use postcard_core::mend::{REACH, TURN};
+use postcard_core::mend::{FINE, LEFT, LOUD, REACH, TURN};
 
 /// The card as cleaned, as received, and the trust, in three colours.
 pub const PLANES: usize = 9;
@@ -154,6 +154,11 @@ fn folded(x: Tensor<4>) -> Tensor<4> {
 fn unfolded(x: Tensor<4>) -> Tensor<4> {
     let [n, c, h, w] = x.dims();
     x.reshape([n, c / 4, 2, 2, h, w]).permute([0, 1, 4, 2, 5, 3]).reshape([n, c / 4, 2 * h, 2 * w])
+}
+
+/// The mean of each dot and those next to it.
+fn soft(x: Tensor<4>) -> Tensor<4> {
+    avg_pool2d(x, AvgPoolOptions { stride: [1, 1], padding: [(1, 1); 2], count_include_pad: false, ..AvgPoolOptions::new([3, 3]) })
 }
 
 /// Cards, or pieces of them, `height` by `width`: both must divide by 16.
@@ -526,6 +531,40 @@ impl Net {
         for c in [&self.last, &self.f1, &self.f2, &self.f3, &self.f4] {
             c.weights(&mut out);
         }
+        out
+    }
+}
+
+/// The network of the flow, a U-Net: it is shown a picture on its way, how much
+/// noise that still has, the time, and what is fine in the picture; and says
+/// where each dot is to go, in units of how far off it was thought to be at
+/// first. To take the noise away it need only say how much of what is fine is
+/// noise, and need not bring that itself through all of its layers.
+#[derive(Module, Debug)]
+pub struct Flow {
+    body: UNet,
+    last: Conv,
+}
+
+impl Flow {
+    pub fn new(widths: [usize; 4], mut weights: Weights, device: &Device) -> Self {
+        Self { body: UNet::new(4 * 10, widths, &mut weights, device), last: Conv::new(widths[0], 24, 1, 0.0, &mut weights, device) }
+    }
+    /// `now` and how far `off` it was at first are `[cards, 3, height, width]`, `noise` is how
+    /// many times that much it began with, `time` is `[cards]`, from nought to one.
+    pub fn forward(&self, now: Tensor<4>, off: Tensor<4>, noise: f32, time: Tensor<1>) -> Tensor<4> {
+        let [n, _, h, w] = now.dims();
+        let time = time.reshape([n, 1, 1, 1]);
+        let left = off.clone() * (time.clone().neg() + 1.0) * (LOUD * noise);
+        let fine = ((now.clone() - soft(now.clone())) / off / (time.clone().neg() + 1.0).clamp_min(LEFT)).clamp(-FINE, FINE);
+        let said = unfolded(self.last.forward(self.body.forward(folded(Tensor::cat(vec![now, left, time.expand([n, 1, h, w]), fine.clone()], 1)))));
+        said.clone().narrow(1, 0, 3) - said.narrow(1, 3, 3) * fine
+    }
+    /// All weights, in the order in which `new` takes them.
+    pub fn weights(&self) -> Vec<Vec<f32>> {
+        let mut out = Vec::new();
+        self.body.weights(&mut out);
+        self.last.weights(&mut out);
         out
     }
 }

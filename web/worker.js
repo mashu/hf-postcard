@@ -1,6 +1,6 @@
 /* The receiver's thread: loads the Rust module and passes things between it
    and the page. Sound goes in as numbers, events come out as plain objects. */
-let rx, MODES = {}, list = [], job = 0, reel = 0, got = 0, net = null;
+let rx, MODES = {}, list = [], job = 0, reel = 0, got = 0, net = null, walking = false;
 
 const bytes = (i = 0) => new Uint8Array(rx.memory.buffer, rx.data(i), rx.data_len(i)).slice();
 function hand(data) {                              // room first: making it can move the module's memory
@@ -18,10 +18,17 @@ function told() {
     else if (kind === 4) Object.assign(e, { line: n(0), lines: n(1), offset: n(2), ppm: n(3), snr: n(4), left: n(5) });
     else if (kind === 5) {
       const m = list[n(1)]; e.data = null;
-      if (n(0)) Object.assign(e, { id: m.id, mode: m.name, w: m.w, h: m.h, rows: n(2), complete: !!n(3), joined: !!n(4), offset: n(5), data: take(0), tidy: take(1), sound: take(2), mended: rx.data_len(3) ? take(3) : null }), got++;
+      if (n(0)) Object.assign(e, { id: m.id, mode: m.name, w: m.w, h: m.h, rows: n(2), complete: !!n(3), joined: !!n(4), offset: n(5), data: take(0), tidy: take(1), sound: take(2), mended: rx.data_len(3) ? take(3) : null, coming: n(6) }), got++;
+      if (e.coming && !walking) { walking = true; setTimeout(walk); }
     } else if (kind === 6) Object.assign(e, { level: n(0), col: take(0) });
     postMessage(e, give);
   }
+}
+/* From the mended picture to one that looks like a photograph, if the network
+   can: some steps of half a second or so, with sound taken in between. */
+function walk() {
+  const is = rx.enhance(); if (is === 2) { const data = bytes(); postMessage({ type: "enhanced", card: rx.number(0), data, job }, [data.buffer]); }
+  walking = is > 0; if (walking) setTimeout(walk);
 }
 function hear(samples, rate) { hand(samples); rx.push(rate); told(); }
 function sing(id, rgba, rate, offset = 0, ppm = 0) { hand(rgba); rx.sing(at(id), rate, offset, ppm); return new Float32Array(bytes().buffer); }
