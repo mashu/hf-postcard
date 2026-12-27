@@ -71,7 +71,7 @@ cp data/unet.net models/postcard.net
 ./build.sh
 ```
 
-The network in `models/`, which the page uses, is a U-Net trained this way for two and a quarter hours on an RTX A6000. On 108 cards it never learned from it comes to 24.7 dB, where the cleaned picture has 22.8. The page also still takes networks of the kind from before, which only mend the cleaned picture.
+The network in `models/`, which the page uses, is a U-Net trained this way for four hours on an RTX A6000. On 108 cards it never learned from it comes to 24.95 dB, where the cleaned picture has 22.8. The page also still takes networks of the kind from before, which only mend the cleaned picture.
 
 ### Enhanced pictures
 
