@@ -14,6 +14,8 @@ Browsers often can't reach a radio's USB sound card, and never its PTT. The prog
 
 It opens the page by itself; the hosted page can also use it (choose the radio input, then *Use hf-postcard*).
 
+*Record* saves what is heard as a WAV file, from the radio, a browser tab or a KiwiSDR, with or without a picture in it; for an hour at most. *File* opens a sound file.
+
 Sending needs CAT (Chrome or Edge), so that the frequency is known, and is only possible within 3 kHz of the IARU Region 1 image frequencies. The radio is keyed by RTS, which drops if the program stops. On a Yaesu FTX-1: *RADIO SETTING → MODE SSB → RPTT SELECT: RTS*, on the Standard port.
 
 **Transmit at your own risk.** No liability is accepted for damage.
@@ -66,7 +68,7 @@ A network is given the sound and the card both cleaned and as received, and corr
 
 The graphics card trains, through CUDA; only NVIDIA's driver is needed for that, no toolkit. The processor makes the cards: until the log says "training" it is fully busy and the graphics card idle, and from then on it is only partly busy.
 
-It learns your own band's noise from recordings without a picture on them, as WAV files in a folder: `NOISE=~/band ./train.sh unet`. The rest is explained in [train.sh](train.sh).
+It learns your own band's noise from recordings without a picture on them, as WAV files in a folder: `NOISE=~/band ./train.sh unet`. *Record* in the page makes such files: listen on USB about 14.230 MHz while nobody sends a picture, some minutes at a time. The rest is explained in [train.sh](train.sh).
 
 A network can be tried in the page at any time, also while it is still being trained: *Network → Add a network file…*, and choose `data/unet.net`. To build one into the page instead, best the one from [below](#enhanced-pictures) that holds both networks:
 

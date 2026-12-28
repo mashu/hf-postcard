@@ -19,7 +19,8 @@
 #     HOURS=8 ./train.sh unet     for longer; 0.2 for a trial
 #     NOISE=~/band ./train.sh ... half of the cards with the noise of your own band:
 #                                 a folder of WAV files (16 bits) without a picture
-#                                 on them, USB, about 14.230 MHz, some minutes each
+#                                 on them, USB, about 14.230 MHz, some minutes each,
+#                                 as Record in the page makes them
 #     MORE=1 ./train.sh ...       40 000 more photographs (6 GB)
 #     START=received ./train.sh unet
 #                                 a network that corrects the picture as received
@@ -38,7 +39,7 @@
 set -eu
 cd "$(dirname "$0")"
 kind=${1:-}
-case $kind in unet | conformer | both | flow) ;; *) sed -n '2,28s/^# \{0,1\}//p' train.sh; exit 1 ;; esac
+case $kind in unet | conformer | both | flow) ;; *) sed -n '2,29s/^# \{0,1\}//p' train.sh; exit 1 ;; esac
 export START="${START:-cleaned}"
 case $START in cleaned | received) ;; *) echo "START=$START: cleaned or received was expected"; exit 1 ;; esac
 name=$kind
