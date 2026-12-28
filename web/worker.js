@@ -30,7 +30,7 @@ function walk() {
   const is = rx.enhance(); if (is === 2) { const data = bytes(); postMessage({ type: "enhanced", card: rx.number(0), data, job }, [data.buffer]); }
   walking = is > 0; if (walking) setTimeout(walk);
 }
-/* The network of a file, or the page's own, which has no name. */
+/* The network of a file, or the page's own, which has no name. Nothing in the file is no network. */
 function mendWith(bytes, name = "") { named = name; if (!bytes) return !name; hand(bytes); return rx.network(); }
 function hear(samples, rate) { hand(samples); rx.push(rate); told(); }
 function sing(id, rgba, rate, offset = 0, ppm = 0) { hand(rgba); rx.sing(at(id), rate, offset, ppm); return new Float32Array(bytes().buffer); }
@@ -73,7 +73,7 @@ function on({ data: d }) {
   else if (d.do === "choose") rx.choose(at(d.id));
   else if (d.do === "finish") rx.finish();
   else if (d.do === "start") { if (!rx.start()) postMessage({ type: "early", job }); }
-  else if (d.do === "network") net = net.then(() => { if (!mendWith(d.bytes ?? own, d.name)) { mendWith(own); postMessage({ type: "nonet", name: d.name }); } });
+  else if (d.do === "network") net = net.then(() => { if (d.none) mendWith(new Uint8Array()); else if (!mendWith(d.bytes ?? own, d.name)) { mendWith(own); postMessage({ type: "nonet", name: d.name }); } postMessage({ type: "changed" }); });
   else if (d.do === "file") { rx.reset(); told(); const mine = job; net.then(() => { if (mine === job) play(d.samples, d.rate, 0, mine, d.sure); }); }
   else if (d.do === "demo") { rx.reset(); told(); play(...demo(d.id, d.rgba), 8, job); }
   told();

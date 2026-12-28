@@ -45,6 +45,8 @@ Each card is shown in up to four stages:
 
 *Network*, under *Mode*, says which one makes the mended picture for all that is received from then on. The page has one built in; *Add a network file…* takes others, such as those from the training below, and keeps them in the browser.
 
+No network has to be used. *U-Net only* leaves out the second one, and with it *Enhanced*; *none, cleaned only* leaves out both, and cards are then shown as received and cleaned. The page remembers the choice. A card received that way can still be mended later, with *Decode again*.
+
 To choose between several, go by the score at the end of the training log, the higher the better: line *all*, column *network*. Then try them on your own reception: open a card, press *Decode again* once with each, and compare the lettering.
 
 ## Network

@@ -14,7 +14,8 @@ let run = 0, live = false, close = null, picture = null, demoing = false, lastBl
 engine.onerror = (e) => { say(`The decoder stopped: ${e.message}. Reload the page.`, true); };
 engine.onmessage = ({ data: e }) => {
   if (e.type === "song") { songs.get(e.no)?.(e.audio); songs.delete(e.no); return; }
-  if (e.type === "own") { own = kindOf(e.bytes); return listNets(); } if (e.type === "nonet") { useNet(""); return say(NOT(e.name), true); }
+  if (e.type === "changed") { coming.clear(); if (both?.more) { both.more = false; stages("views", both.views.map(([n]) => n), both.at, swap); } return; } // the network: what the one before was still to enhance is not any more
+  if (e.type === "own") { own = { name: "", kind: kindOf(e.bytes), bytes: e.bytes }; return using === "~" ? useNet(using) : listNets(); } if (e.type === "nonet") { useNet(""); return say(NOT(e.name), true); }
   if (e.job !== run && e.type !== "end" && e.type !== "enhanced") return;
   (heard[e.type] ?? (() => {}))(e);
 };
@@ -666,7 +667,7 @@ async function look2(n) {
   const im = await createImageBitmap(v[view].blob); if (of !== shown) return; big.width = im.width; big.height = im.height; bigPen.drawImage(im, 0, 0); bigRaw = bigPen.getImageData(0, 0, im.width, im.height); drawBig();
 }
 function show(c) {
-  shown = c; $("asnet").value = using; look2(0); $("bigmode").textContent = c.mode; $("bigtext").textContent = `${about(c)}, from ${c.source}`;
+  shown = c; $("asnet").value = $("net").value; look2(0); $("bigmode").textContent = c.mode; $("bigtext").textContent = `${about(c)}, from ${c.source}`;
   quiet(); $("tape").hidden = !c.sound; tapeSay(c.sound ? "" : "This card was kept before the page saved the sound too."); if (c.sound) $("play").src = URL.createObjectURL(c.sound); if (!$("big").open) $("big").showModal();
 }
 function quiet() { const p = $("play"); p.pause(); if (p.src) { URL.revokeObjectURL(p.src); p.removeAttribute("src"); p.load(); } }
@@ -682,40 +683,50 @@ $("drop").onclick = () => { $("big").close(); discard([shown]); };
 const tapeSay = (text, problem = false) => { $("tapesays").textContent = text; $("tapesays").classList.toggle("problem", problem); };
 for (const g of $("modes").querySelectorAll("optgroup")) $("asmode").append(g.cloneNode(true));
 /* Networks: the page's own, and those brought as files, which stay in this
-   browser. One is chosen for all that is received, and one for Decode again. */
-let nets = [], own = "", using = keep.get("net") ?? "", shelf = null; const NOT = (name) => `${name} isn't a network that this page can use.`;
+   browser. One is chosen for all that is received, and one for Decode again.
+   A choice is written "=name", or "~name" for the first network in the file
+   without the second, which enhances; the page's own has no name, and "" is all
+   of it. Or it is "none". */
+let nets = [], own = null, using = keep.get("net") ?? "", shelf = null; const MORE = " + Enhanced", NOT = (name) => `${name} isn't a network that this page can use.`;
 const shelve = (how) => { try { const t = shelf?.transaction("nets", "readwrite"); if (t) { how(t.objectStore("nets")); t.onabort = () => say("There is no room to keep this network in the browser. It stays until the page is closed.", true); } } catch { /* there until the page closes */ } };
+function firstOf(bytes) {                          // the first network in a file: what it says of itself, and where it ends
+  const end = bytes.indexOf(10) + 1, head = JSON.parse(new TextDecoder().decode(bytes.subarray(0, end))); return [head, end + 2 * head.sizes.reduce((a, b) => a + b, 0)];
+}
 function kindOf(bytes) {                           // what is in the file, or nothing if it is none
   try {
-    const end = bytes.indexOf(10) + 1, head = JSON.parse(new TextDecoder().decode(bytes.subarray(0, end))), whole = end + 2 * head.sizes.reduce((a, b) => a + b, 0), kind = [, "U-Net", "U-Net", "Conformer", "U-Net from Received", "Conformer from Received"][head.postcard_net];
-    return kind && bytes.length >= whole ? kind + (bytes.length > whole ? " + Enhanced" : "") : "";
+    const [head, whole] = firstOf(bytes), kind = [, "U-Net", "U-Net", "Conformer", "U-Net from Received", "Conformer from Received"][head.postcard_net];
+    return kind && bytes.length >= whole ? kind + (bytes.length > whole ? MORE : "") : "";
   } catch { return ""; }
 }
 function listNets() {
   for (const id of ["net", "asnet"]) {
-    const s = $(id), was = id === "net" ? using : s.value, brought = nets.map((n) => new Option(`${n.name}: ${n.kind}`, `=${n.name}`));
-    s.replaceChildren(new Option(`Network: built in${own && `, ${own}`}`, ""), ...brought, new Option("Add a network file…", "add")); s.value = was; if (s.selectedIndex < 0) s.value = "";
-    if (id === "net" && s.value) s.add(new Option(`Remove ${s.value.slice(1)}`, "remove"));
+    const s = $(id), was = id === "net" ? using : s.value, ways = (n, name, all) => [new Option(name + n.kind, all), ...n.kind.endsWith(MORE) ? [new Option(`${name}${n.kind.slice(0, -MORE.length)} only`, `~${n.name}`)] : []];
+    s.replaceChildren(...own?.kind ? ways(own, "Network: built in, ", "") : [new Option("Network: built in", "")], ...nets.flatMap((n) => ways(n, `${n.name}: `, `=${n.name}`)), new Option("Network: none, cleaned only", "none"), new Option("Add a network file…", "add")); s.value = was; if (s.selectedIndex < 0) s.value = "";
+    if (id === "net" && /^[=~]./.test(s.value)) s.add(new Option(`Remove ${s.value.slice(1)}`, "remove"));
   }
 }
-const netOf = (id) => nets.find((n) => `=${n.name}` === $(id).value);
+function netOf(value) {                            // what the worker is to be given; nothing for all of the page's own
+  if (value === "none") return { none: true }; if (!value) return null;
+  const only = value[0] === "~", n = value === "~" ? own : nets.find((n) => n.name === value.slice(1)); if (!n || only && !n.kind.endsWith(MORE)) return null;
+  return { name: n.name, only, bytes: only ? n.bytes.slice(0, firstOf(n.bytes)[1]) : n.bytes };
+}
 function useNet(value) {                           // for all that is received from now on
-  const n = nets.find((n) => `=${n.name}` === value); using = n ? value : ""; keep.set("net", using); listNets(); engine.postMessage({ do: "network", bytes: n?.bytes, name: n?.name }); return n;
+  const n = netOf(value); using = n ? value : ""; keep.set("net", using); listNets(); engine.postMessage({ do: "network", ...n }); return n;
 }
 async function bring(file, open = $("big").open) {
   const bytes = new Uint8Array(await file.arrayBuffer()), n = { name: file.name, kind: kindOf(bytes), bytes }; if (!n.kind) return open ? tapeSay(NOT(n.name), true) : say(NOT(n.name), true);
   nets = [...nets.filter((o) => o.name !== n.name), n]; shelve((s) => s.put(n)); listNets();
-  if (open) { $("asnet").value = `=${n.name}`; if (using === `=${n.name}`) useNet(`=${n.name}`); } else { useNet(`=${n.name}`); say(`Cards are now mended with ${n.name}. To compare it on a card that is kept, open the card and press Decode again.`); }
+  if (open) { $("asnet").value = `=${n.name}`; if (/^[=~]/.test(using) && using.slice(1) === n.name) useNet(netOf(using) ? using : `=${n.name}`); } else { useNet(`=${n.name}`); say(`Cards are now mended with ${n.name}. To compare it on a card that is kept, open the card and press Decode again.`); }
 }
 $("net").onchange = () => {
   const v = $("net").value; if (v === "add") { $("net").value = using; return $("netfile").click(); }
   if (v === "remove") { const name = using.slice(1); nets = nets.filter((n) => n.name !== name); shelve((s) => s.delete(name)); useNet(""); return say(`${name} is removed. Cards are now mended with the network that is built in.`); }
-  const n = useNet(v); say(`Cards are now mended with ${n ? n.name : "the network that is built in"}.`);
+  const n = useNet(v); say(n?.none ? "Cards are now only cleaned, by calculation. No network is used." : `Cards are now mended with ${n?.name || "the network that is built in"}${n?.only ? ", and not enhanced" : ""}.`);
 };
-$("asnet").onchange = () => { if ($("asnet").value === "add") { $("asnet").value = using; $("netfile").click(); } };
+$("asnet").onchange = () => { if ($("asnet").value === "add") { $("asnet").value = $("net").value; $("netfile").click(); } };
 $("netfile").onchange = () => { if ($("netfile").files[0]) bring($("netfile").files[0]); $("netfile").value = ""; };
-listNets();
-{ let ask; try { ask = indexedDB.open("postcard-networks", 1); ask.onupgradeneeded = () => ask.result.createObjectStore("nets", { keyPath: "name" }); ask.onsuccess = () => { shelf = ask.result; const all = shelf.transaction("nets").objectStore("nets").getAll(); all.onsuccess = () => { nets = [...all.result, ...nets]; listNets(); if (using) useNet(using); }; }; } catch { /* kept until the page closes */ } }
+listNets(); if (using === "none") useNet(using);
+{ let ask; try { ask = indexedDB.open("postcard-networks", 1); ask.onupgradeneeded = () => ask.result.createObjectStore("nets", { keyPath: "name" }); ask.onsuccess = () => { shelf = ask.result; const all = shelf.transaction("nets").objectStore("nets").getAll(); all.onsuccess = () => { nets = [...all.result, ...nets]; listNets(); if (/^[=~]./.test(using)) useNet(using); }; }; } catch { /* kept until the page closes */ } }
 /* On a thread of its own, so that the radio is still listened to. The new
    card stands beside the old one: which is better is for the eye to say. */
 async function decodeAgain(c, mode, given, tell) {
@@ -723,7 +734,7 @@ async function decodeAgain(c, mode, given, tell) {
   try {
     return await new Promise((done, no) => {
       w.onerror = (e) => no(new Error(e.message || "The decoder stopped.")); w.onmessage = async ({ data: e }) => {
-        if (e.type === "ready") { if (given) w.postMessage({ do: "network", bytes: given.bytes, name: given.name }); if (mode) w.postMessage({ do: "choose", id: mode }); w.postMessage({ do: "file", samples, rate, job: 1, sure: !mode || mode === was ? was : "" }, [samples.buffer]); }
+        if (e.type === "ready") { if (given) w.postMessage({ do: "network", ...given }); if (mode) w.postMessage({ do: "choose", id: mode }); w.postMessage({ do: "file", samples, rate, job: 1, sure: !mode || mode === was ? was : "" }, [samples.buffer]); }
         else if (e.type === "failed") no(new Error(e.why)); else if (e.type === "nonet") no(new Error(NOT(given.name)));
         else if (e.type === "progress") tell(e.at); else if (e.type === "sync") snr = e.snr;
         // Of more than one card in it, the first is the one: the others are its echo in the noise.
@@ -735,10 +746,10 @@ async function decodeAgain(c, mode, given, tell) {
   } finally { w.terminate(); }
 }
 $("again").onclick = async () => {
-  const c = shown, given = netOf("asnet"), here = () => shown === c && $("big").open, tell = (t, problem) => { if (here()) tapeSay(t, problem); }; $("again").disabled = true; tell("Decoding…");
+  const c = shown, given = netOf($("asnet").value), here = () => shown === c && $("big").open, tell = (t, problem) => { if (here()) tapeSay(t, problem); }; $("again").disabled = true; tell("Decoding…");
   try {
     const card = await decodeAgain(c, $("asmode").value, given, (at) => tell(at < 1 ? `Decoding… ${Math.round(100 * at)}%` : at < 2 ? "Cleaning the picture…" : "Enhancing the picture…"));
-    if (!card) tell("No picture was found in the sound with these settings.", true); else if (here()) { show(card); tapeSay(`This is the new one. The card from before is kept beside it.${given && !card.net ? ` ${given.name} had no part in it: networks mend Scottie, Martin and similar modes only.` : ""}`); }
+    if (!card) tell("No picture was found in the sound with these settings.", true); else if (here()) { show(card); tapeSay(`This is the new one. The card from before is kept beside it.${given?.name && !card.net ? ` ${given.name} had no part in it: networks mend Scottie, Martin and similar modes only.` : ""}`); }
   } catch (e) { tell(e.message, true); $("asnet").value = ""; }
   $("again").disabled = false;
 };
