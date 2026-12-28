@@ -131,21 +131,44 @@ $("axis").innerHTML = [1200, 1500, 1900, 2300].map((f) => `<span style="left:${p
 function opening(what) {
   halt(false); run++; live = true; demoing = false; lastBlock = performance.now();
   runs.set(run, { source: what, khz: null, demo: false }); engine.postMessage({ do: "open", job: run }); $("dock").classList.remove("byradio"); $("dock").classList.add("running"); $("now").textContent = what; $("force").disabled = false;
-  $("mute").hidden = true; state("live", "Listening"); say("");
+  $("mute").hidden = true; $("rec").hidden = false; state("live", "Listening"); say("");
   $("idlehead").textContent = "Waiting for a card"; $("idletext").textContent = "Leave it running. It starts by itself, even if you tune in part-way through a picture.";
   awake(true); return run;
 }
 function halt(tell = true) {
+  keepTape();
   if (close) { const c = close; close = null; c(); }
   if (live && tell) engine.postMessage({ do: "stop", job: run }); else if (live) engine.postMessage({ do: "stop" });
 }
 function over() {                                  // the engine has put away what it had
   if (close) { const c = close; close = null; c(); }
-  live = false; $("dock").classList.remove("running"); $("force").disabled = true; $("done").style.setProperty("--at", 0);
+  keepTape(); tapeNext = live = false; $("rec").hidden = false; $("dock").classList.remove("running"); $("force").disabled = true; $("done").style.setProperty("--at", 0);
   state("off", "Not listening"); $("idlehead").textContent = "Pictures from the air"; awake(false);
 }
 function failed(why) { halt(); over(); state("error", "Not listening"); say(why, true); }
 $("stop").onclick = () => halt();
+/* What is heard goes to the decoder and, while recording, on a tape: a WAV file
+   of 16 bits, at the rate it came in, as the training takes it for noise. */
+let tape = null, tapeNext = false; const LONGEST = 3600;
+function feed(samples, rate, job) {
+  if (tapeNext) { tapeNext = false; tape = { rate: Math.round(rate), n: 0, done: [], loose: [], time: Date.now(), khz: (runs.get(job)?.radio && cat?.khz) || runs.get(job)?.khz, card: false }; }
+  if (tape) {
+    tape.loose.push(Int16Array.from(samples, (v) => Math.max(-32768, Math.min(32767, Math.round(32768 * v))))); tape.n += samples.length; if (picture) tape.card = true;
+    if (tape.loose.length > 200) { tape.done.push(new Blob(tape.loose)); tape.loose = []; } // the browser may put those on the disk
+    showTape(); if (tape.n >= LONGEST * tape.rate) keepTape();
+  }
+  engine.postMessage({ do: "audio", samples, rate, job }, [samples.buffer]);
+}
+function showTape() { const text = tape ? `Save recording, ${clock(Math.floor(tape.n / tape.rate))}` : "Record", b = $("rec"); if (b.lastElementChild.textContent !== text) { b.lastElementChild.textContent = text; b.setAttribute("aria-pressed", !!tape); } }
+function keepTape() {
+  const t = tape; tape = null; showTape(); if (!t) return;
+  const head = new DataView(new ArrayBuffer(44)), word = (at, s) => [...s].forEach((c, i) => head.setUint8(at + i, c.charCodeAt(0))), size = 2 * t.n;
+  word(0, "RIFF"); head.setUint32(4, 36 + size, true); word(8, "WAVEfmt "); head.setUint32(16, 16, true); head.setUint16(20, 1, true); head.setUint16(22, 1, true); head.setUint32(24, t.rate, true); head.setUint32(28, 2 * t.rate, true); head.setUint16(32, 2, true); head.setUint16(34, 16, true); word(36, "data"); head.setUint32(40, size, true);
+  const name = `sound-${new Date(t.time).toISOString().slice(0, 19).replace(/[-:]/g, "").replace("T", "-")}Z${t.khz ? `-${t.khz}kHz` : ""}.wav`;
+  save(new Blob([head, ...t.done, ...t.loose], { type: "audio/wav" }), name); say(`${clock(t.n / t.rate)} of sound is saved as ${name}.${t.card ? " There is a picture in it, so don't give it to the training as noise." : ""}`);
+}
+$("rec").onclick = async () => { if (tape) return keepTape(); tapeNext = true; if (!live) { await radio(); if (!live) tapeNext = false; } }; // from the first sound on
+addEventListener("beforeunload", (e) => { if (tape) e.preventDefault(); });
 
 let ctx = null, ready = null;
 const WORKLETS = `
@@ -187,7 +210,7 @@ const RAW = { echoCancellation: false, noiseSuppression: false, autoGainControl:
    one that has to play somewhere stands still if the output is busy or gone. */
 function tap(stream, mine, ended) {
   const track = stream.getAudioTracks()[0]; let shut = false, got = 0, reader = null, quietCtx = null, node = null;
-  const send = (samples, rate) => { got++; lastBlock = performance.now(); if (mine === run && !shut && !onAir) engine.postMessage({ do: "audio", samples, rate, job: mine }, [samples.buffer]); };
+  const send = (samples, rate) => { got++; lastBlock = performance.now(); if (mine === run && !shut && !onAir) feed(samples, rate, mine); };
   const direct = async () => {
     reader = new MediaStreamTrackProcessor({ track, maxBufferSize: 200 }).readable.getReader(); let b = new Float32Array(2048), n = 0;
     for (;;) {
@@ -277,7 +300,7 @@ async function localRadio() {
       const { value, done } = await reader.read(); if (done) break; if (mine !== run) return;
       const all = new Uint8Array(rest.length + value.length); all.set(rest); all.set(value, rest.length); const n = all.length >> 1, v = new DataView(all.buffer), s = new Float32Array(n);
       for (let i = 0; i < n; i++) s[i] = v.getInt16(2 * i, true) / 32768; rest = all.slice(2 * n);
-      if (n) lastBlock = performance.now(); if (n && !onAir) { engine.postMessage({ do: "audio", samples: s, rate, job: mine }, [s.buffer]); }
+      if (n) lastBlock = performance.now(); if (n && !onAir) feed(s, rate, mine);
     }
   } catch { if (stop.signal.aborted) return; }
   if (mine === run && !stop.signal.aborted) failed(`The sound from ${name} ended. Is the radio still plugged in, and hf-postcard running?`);
@@ -377,18 +400,18 @@ async function samplesOf(blob) {
   return { samples: sound.getChannelData(0).slice(), rate, khz: Number(notes.KHZ) || null, time: time < Date.now() ? time : null, sound: notes.ours ? blob : null };
 }
 
-/* ---- a recording ---- */
-async function recording(file) {
+/* ---- a sound file ---- */
+async function soundFile(file) {
   if (!file) return; if (/\.net$/i.test(file.name)) return bring(file);
-  let heardThen; try { say("Reading the recording…"); heardThen = await samplesOf(file); } catch { return say(`${file.name} couldn't be read as sound.`, true); }
+  let heardThen; try { say("Reading the file…"); heardThen = await samplesOf(file); } catch { return say(`${file.name} couldn't be read as sound.`, true); }
   const { samples, rate, khz, time, sound } = heardThen;
-  opening(file.name); Object.assign(runs.get(run), { khz, time, sound }); again = null; state("live", "Decoding"); engine.postMessage({ do: "file", samples, rate, job: run }, [samples.buffer]);
+  opening(file.name); $("rec").hidden = true; Object.assign(runs.get(run), { khz, time, sound }); again = null; state("live", "Decoding"); engine.postMessage({ do: "file", samples, rate, job: run }, [samples.buffer]);
 }
 $("open").onclick = () => $("file").click();
-$("file").onchange = () => { recording($("file").files[0]); $("file").value = ""; };
+$("file").onchange = () => { soundFile($("file").files[0]); $("file").value = ""; };
 addEventListener("dragover", (e) => { e.preventDefault(); document.body.classList.add("drop"); });
 addEventListener("dragleave", (e) => { if (!e.relatedTarget) document.body.classList.remove("drop"); });
-addEventListener("drop", (e) => { e.preventDefault(); document.body.classList.remove("drop"); const f = e.dataTransfer.files[0]; if (f?.type.startsWith("image/")) picture2(f); else recording(f); });
+addEventListener("drop", (e) => { e.preventDefault(); document.body.classList.remove("drop"); const f = e.dataTransfer.files[0]; if (f?.type.startsWith("image/")) picture2(f); else soundFile(f); });
 
 /* ---- the demo card ---- */
 function scene(w, h, bare) {
@@ -403,7 +426,7 @@ function scene(w, h, bare) {
   g.font = "700 44px system-ui, sans-serif"; g.lineWidth = 9; g.fillStyle = "#ffd27a"; g.strokeText("Greetings from the air", 36, 470); g.fillText("Greetings from the air", 36, 470);
   return g.getImageData(0, 0, w, h).data;
 }
-$("demo").onclick = () => { const id = $("modes").value || "S1", m = MODES[id]; opening(`Demo in ${m.name}, eight times faster than on the air`); demoing = runs.get(run).demo = true; again = null; engine.postMessage({ do: "demo", id, rgba: scene(m.w, m.h), job: run }); };
+$("demo").onclick = () => { const id = $("modes").value || "S1", m = MODES[id]; opening(`Demo in ${m.name}, eight times faster than on the air`); $("rec").hidden = true; demoing = runs.get(run).demo = true; again = null; engine.postMessage({ do: "demo", id, rgba: scene(m.w, m.h), job: run }); };
 
 /* ---- mode ---- */
 for (const [name, ids] of [["Common on HF", ["M1", "S1", "SDX", "M2", "S2", "R36"]], ["Others", ["R72", "PD50", "PD90", "PD120", "PD160", "PD180", "PD240", "PD290", "P3", "P5", "P7", "SC120", "SC180"]]]) {
@@ -598,7 +621,7 @@ function kiwi(host, port, secure, khz, side) {
       const q = STEPS[ad.i]; ad.i = Math.min(88, Math.max(0, ad.i + [-1, -1, -1, -1, 2, 4, 6, 8][c & 7])); const d = (q >> 3) + (c & 1 ? q >> 2 : 0) + (c & 2 ? q >> 1 : 0) + (c & 4 ? q : 0); ad.p = Math.min(32767, Math.max(-32768, ad.p + (c & 8 ? -d : d))); s[to++] = ad.p / 32768; } }
     else { s = new Float32Array((v.byteLength - 7) >> 1); for (let i = 0; i < s.length; i++) s[i] = v.getInt16(7 + 2 * i, (flags & 128) !== 0) / 32768; }
     if (!any) { any = true; clearTimeout(late); if (!picture) state("live", "Listening"); }
-    lastBlock = performance.now(); player.port.postMessage({ rate, samples: s }); engine.postMessage({ do: "audio", samples: s, rate, job: mine });
+    lastBlock = performance.now(); player.port.postMessage({ rate, samples: s }); feed(s, rate, mine);
     if (lastBlock - kept > 1000) { kept = lastBlock; tell("SET keepalive"); }
   };
   socket.onclose = () => bail(any ? `${host} closed the connection.` : `No connection to ${host}. Is the address right, and is the receiver up?`);
