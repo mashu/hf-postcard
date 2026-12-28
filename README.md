@@ -39,11 +39,13 @@ Each card is shown in up to four stages:
 | *Mended* | the sound, by the network | looking at and saving; shown first |
 | *Enhanced* | the mended picture, by a second network | looks only, never callsigns |
 
-*Mended* is there for Scottie, Martin and similar modes. *Enhanced* is there only with a network file that holds the second network too.
+*Mended* is there for Scottie, Martin and similar modes. *Enhanced* comes some seconds after the card has ended, and only with a network file that holds the second network too, as the one built in does.
 
 ### Which network
 
 *Network*, under *Mode*, says which one makes the mended picture for all that is received from then on. The page has one built in; *Add a network file…* takes others, such as those from the training below, and keeps them in the browser.
+
+No network has to be used. *U-Net only* leaves out the second one, and with it *Enhanced*; *none, cleaned only* leaves out both, and cards are then shown as received and cleaned. The page remembers the choice. A card received that way can still be mended later, with *Decode again*.
 
 To choose between several, go by the score at the end of the training log, the higher the better: line *all*, column *network*. Then try them on your own reception: open a card, press *Decode again* once with each, and compare the lettering.
 
@@ -66,14 +68,14 @@ The graphics card trains, through CUDA; only NVIDIA's driver is needed for that,
 
 It learns your own band's noise from recordings without a picture on them, as WAV files in a folder: `NOISE=~/band ./train.sh unet`. The rest is explained in [train.sh](train.sh).
 
-A network can be tried in the page at any time, also while it is still being trained: *Network → Add a network file…*, and choose `data/unet.net`. To build it into the page instead:
+A network can be tried in the page at any time, also while it is still being trained: *Network → Add a network file…*, and choose `data/unet.net`. To build one into the page instead, best the one from [below](#enhanced-pictures) that holds both networks:
 
 ```
-cp data/unet.net models/postcard.net
+cp data/flow.net models/postcard.net
 ./build.sh
 ```
 
-The network in `models/`, which the page uses, is a U-Net trained this way for four hours on an RTX A6000. On 108 cards it never learned from it comes to 24.95 dB, where the cleaned picture has 22.8. The page also still takes networks of the kind from before, which only mend the cleaned picture.
+The file in `models/`, which the page uses, holds a U-Net trained this way for four hours on an RTX A6000, and what `./train.sh flow` made of it in four more. On 108 cards it never learned from its mended picture comes to 25.04 dB, where the cleaned one has 22.83. The page also still takes networks of the kind from before, which only mend the cleaned picture.
 
 ### Enhanced pictures
 
@@ -83,7 +85,7 @@ The network's picture is its best guess, and where little was heard that is soft
 ./train.sh flow
 ```
 
-It takes the best of them, trains a copy of it a little further, and then the second network behind it. `data/flow.net` holds both. With that file the page has one view more, *Enhanced*, some seconds after the card has ended; the mended picture stays the one shown first.
+It takes the best of them, trains a copy of it a little further, and then the second network behind it. `data/flow.net` holds both. It gives the page the view *Enhanced*; the mended picture stays the one shown first.
 
 **What the enhanced view adds is likely, not heard.** It is for looking at: read callsigns from the other views. How far it may go depends on how well each dot was heard, so that little changes where the sound was clear.
 
